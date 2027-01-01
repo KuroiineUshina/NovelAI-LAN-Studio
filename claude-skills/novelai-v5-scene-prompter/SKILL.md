@@ -46,6 +46,7 @@ If the user only asks for a suggestion or preview, return the prompts without ca
 - Add compact subject-count tags such as `1girl, 1boy` when useful for separation.
 - Describe per-character actions by order or display name without moving permanent appearance into the scene prompt.
 - State shared clothing or actions globally, then add only necessary per-character distinctions.
+- When a character in `get_prompt_context` carries an `outfit`, Studio appends that outfit prompt to the character automatically. Do not describe that character's clothes in the scene prompt unless the user asks to override it.
 
 ## Prompt style
 

@@ -45,6 +45,7 @@ async def test_worker_persists_image_tags_and_statistics(tmp_path: Path, icon_by
         "quality_negative_prompt": "blurry, lowres",
         "description_negative_prompt": "empty street",
         "nsfw_enabled": True,
+        "quality_preset": {"id": "qp1", "name": "애니 고품질", "modified": False},
         "source_asset_id": None,
         "mask_asset_id": None,
         "parameters": {
@@ -109,5 +110,6 @@ async def test_worker_persists_image_tags_and_statistics(tmp_path: Path, icon_by
     assert images["items"][0]["negative_prompt"] == "blurry, lowres, empty street"
     assert images["items"][0]["settings"]["guidance_rescale"] == 0.3
     assert images["items"][0]["settings"]["nsfw_enabled"] is True
+    assert images["items"][0]["settings"]["quality_preset"] == {"id": "qp1", "name": "애니 고품질", "modified": False}
     assert images["items"][0]["tags"][0]["name"] == "aria"
     assert database.statistics()["lifetime"] == 1

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import threading
 import uuid
@@ -9,6 +10,19 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
+
+
+def active_asset_ids(connection: sqlite3.Connection) -> set[str]:
+    """Snapshot all source, mask and reference IDs for the small active job queue."""
+    ids: set[str] = set()
+    for (payload,) in connection.execute("SELECT request_json FROM jobs WHERE status IN ('queued','running')"):
+        job = json.loads(payload)
+        ids.update(job[k] for k in ("source_asset_id", "mask_asset_id") if job.get(k))
+        for key in ("vibe_references", "character_references"):
+            for ref in job.get(key) or []:
+                if isinstance(ref, dict) and ref.get("asset_id"):
+                    ids.add(ref["asset_id"])
+    return ids
 
 
 def utc_now() -> datetime:
@@ -41,6 +55,18 @@ CREATE TABLE IF NOT EXISTS character_presets (
     sort_order INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS character_outfits (
+    id TEXT PRIMARY KEY,
+    preset_id TEXT NOT NULL REFERENCES character_presets(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    negative_prompt TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(preset_id, name COLLATE NOCASE)
 );
 
 CREATE TABLE IF NOT EXISTS quality_prompt_presets (
@@ -295,6 +321,23 @@ class Database:
     def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         return dict(row) if row else None
 
+    @staticmethod
+    def _attach_outfits(connection: sqlite3.Connection, presets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not presets:
+            return presets
+        placeholders = ",".join("?" for _ in presets)
+        rows = connection.execute(
+            f"""SELECT * FROM character_outfits WHERE preset_id IN ({placeholders})
+                ORDER BY sort_order, name COLLATE NOCASE""",
+            tuple(preset["id"] for preset in presets),
+        ).fetchall()
+        by_preset: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            by_preset.setdefault(row["preset_id"], []).append(dict(row))
+        for preset in presets:
+            preset["outfits"] = by_preset.get(preset["id"], [])
+        return presets
+
     def list_presets(self) -> list[dict[str, Any]]:
         with self.connect() as connection:
             rows = connection.execute(
@@ -302,7 +345,7 @@ class Database:
                    JOIN tags t ON t.id=p.tag_id
                    ORDER BY p.sort_order, p.name COLLATE NOCASE"""
             ).fetchall()
-        return [dict(row) for row in rows]
+            return self._attach_outfits(connection, [dict(row) for row in rows])
 
     def get_presets(self, preset_ids: Sequence[str]) -> list[dict[str, Any]]:
         if not preset_ids:
@@ -314,8 +357,51 @@ class Database:
                     JOIN tags t ON t.id=p.tag_id WHERE p.id IN ({placeholders})""",
                 tuple(preset_ids),
             ).fetchall()
-        by_id = {row["id"]: dict(row) for row in rows}
+            by_id = {row["id"]: dict(row) for row in rows}
+            self._attach_outfits(connection, list(by_id.values()))
         return [by_id[item] for item in preset_ids if item in by_id]
+
+    def get_outfit(self, outfit_id: str) -> dict[str, Any] | None:
+        with self.connect() as connection:
+            row = connection.execute("SELECT * FROM character_outfits WHERE id=?", (outfit_id,)).fetchone()
+        return dict(row) if row else None
+
+    def create_outfit(self, preset_id: str, data: dict[str, Any]) -> dict[str, Any] | None:
+        outfit_id = str(uuid.uuid4())
+        now = iso()
+        with self._write_lock, self.connect() as connection:
+            if not connection.execute("SELECT 1 FROM character_presets WHERE id=?", (preset_id,)).fetchone():
+                return None
+            try:
+                connection.execute(
+                    """INSERT INTO character_outfits
+                       (id,preset_id,name,prompt,negative_prompt,sort_order,created_at,updated_at)
+                       VALUES(?,?,?,?,?,?,?,?)""",
+                    (outfit_id, preset_id, data["name"], data["prompt"], data["negative_prompt"], data["sort_order"], now, now),
+                )
+                connection.commit()
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("이 인물에 같은 이름의 의상이 이미 있어요.") from exc
+        return self.get_outfit(outfit_id)
+
+    def update_outfit(self, outfit_id: str, data: dict[str, Any]) -> dict[str, Any] | None:
+        with self._write_lock, self.connect() as connection:
+            try:
+                cursor = connection.execute(
+                    """UPDATE character_outfits SET name=?,prompt=?,negative_prompt=?,sort_order=?,updated_at=?
+                       WHERE id=?""",
+                    (data["name"], data["prompt"], data["negative_prompt"], data["sort_order"], iso(), outfit_id),
+                )
+                connection.commit()
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("이 인물에 같은 이름의 의상이 이미 있어요.") from exc
+        return self.get_outfit(outfit_id) if cursor.rowcount else None
+
+    def delete_outfit(self, outfit_id: str) -> bool:
+        with self._write_lock, self.connect() as connection:
+            cursor = connection.execute("DELETE FROM character_outfits WHERE id=?", (outfit_id,))
+            connection.commit()
+            return cursor.rowcount > 0
 
     def existing_tag_ids(self, tag_ids: Sequence[str]) -> list[str]:
         if not tag_ids:
@@ -586,6 +672,14 @@ class Database:
     ) -> dict[str, Any]:
         now = iso()
         with self._write_lock, self.connect() as connection:
+            # A second tap, including a retry after losing the reply, never demotes an approved phone.
+            approved = connection.execute(
+                "SELECT * FROM device_approvals WHERE device_id=? AND status='approved'", (device_id,)
+            ).fetchone()
+            if approved:
+                if not secrets.compare_digest(approved["credential_hash"], credential_hash):
+                    raise ValueError("이미 승인된 다른 기기입니다.")
+                return self._public_device(approved)  # type: ignore[return-value]
             connection.execute(
                 """INSERT INTO device_approvals
                    (device_id,display_name,credential_hash,status,requested_at,
@@ -717,13 +811,22 @@ class Database:
         settings = data.get("settings") or {}
         return json.dumps({key: value for key, value in settings.items() if value is not None})
 
+    @staticmethod
+    def _quality_preset_order(preset: dict[str, Any]) -> tuple[Any, ...]:
+        # There is no manual reordering, and creation counters collide, so sort by name:
+        # names that start with a number first ("01" series before "001" series, each by
+        # number, so "02 note" sits between "01" and "03"), then everything else alphabetically.
+        name = str(preset.get("name") or "").strip()
+        digits = len(name) - len(name.lstrip("0123456789"))
+        if digits:
+            return (0, digits, int(name[:digits]), name.casefold())
+        return (1, 0, 0, name.casefold())
+
     def list_quality_prompt_presets(self) -> list[dict[str, Any]]:
         with self.connect() as connection:
-            rows = connection.execute(
-                """SELECT * FROM quality_prompt_presets
-                   ORDER BY sort_order, name COLLATE NOCASE"""
-            ).fetchall()
-        return [self._quality_preset(row) for row in rows]  # type: ignore[misc]
+            rows = connection.execute("SELECT * FROM quality_prompt_presets").fetchall()
+        presets = [self._quality_preset(row) for row in rows]
+        return sorted(presets, key=self._quality_preset_order)  # type: ignore[arg-type]
 
     def get_quality_prompt_preset(self, preset_id: str) -> dict[str, Any] | None:
         with self.connect() as connection:
@@ -790,7 +893,10 @@ class Database:
             connection.commit()
             return cursor.rowcount > 0
 
-    def create_job(self, request_data: dict[str, Any], correlation_id: str) -> dict[str, Any]:
+    def create_job(
+        self, request_data: dict[str, Any], correlation_id: str,
+        *, receipt: tuple[str, str] | None = None
+    ) -> dict[str, Any]:
         job_id = str(uuid.uuid4())
         now = iso()
         with self._write_lock, self.connect() as connection:
@@ -807,6 +913,12 @@ class Database:
                    VALUES(?,?, 'queued', ?,?,?,?)""",
                 (job_id, request_data["mode"], json.dumps(request_data, ensure_ascii=False), position, correlation_id, now),
             )
+            if receipt is not None:
+                # Persist the idempotency key and the job in one transaction.
+                connection.execute(
+                    "INSERT INTO native_job_receipts(op,digest,job_id) VALUES(?,?,?)",
+                    (*receipt, job_id),
+                )
             connection.commit()
         return self.get_job(job_id)  # type: ignore[return-value]
 
@@ -984,13 +1096,11 @@ class Database:
 
     def orphan_masks(self) -> list[dict[str, Any]]:
         with self.connect() as connection:
-            rows = connection.execute(
-                """SELECT m.* FROM masks m WHERE NOT EXISTS (
-                   SELECT 1 FROM jobs j WHERE j.status IN ('queued','running')
-                   AND json_extract(j.request_json,'$.mask_asset_id')=m.id
-                   )"""
-            ).fetchall()
-        return [dict(row) for row in rows]
+            # A just-uploaded mask can still be between upload and explicit job confirmation.
+            busy = active_asset_ids(connection)
+            return [dict(row) for row in connection.execute(
+                "SELECT * FROM masks WHERE created_at<=?", (iso(utc_now()-timedelta(hours=1)),)
+            ) if row["id"] not in busy]
 
     def create_image(self, data: dict[str, Any], tag_ids: Sequence[str]) -> dict[str, Any]:
         image_id = data["id"]
@@ -1151,30 +1261,18 @@ class Database:
             return cursor.rowcount > 0
 
     def expired_images(self, now_value: datetime | None = None) -> list[dict[str, Any]]:
-        cutoff = iso(now_value)
         with self.connect() as connection:
-            rows = connection.execute(
-                """SELECT i.* FROM images i WHERE i.favorite_at IS NULL AND i.expires_at<=?
-                   AND NOT EXISTS (
-                     SELECT 1 FROM jobs j WHERE j.status='running' AND
-                     json_extract(j.request_json,'$.source_asset_id')=i.id
-                   )""",
-                (cutoff,),
-            ).fetchall()
-        return [dict(row) for row in rows]
+            busy = active_asset_ids(connection)
+            return [dict(row) for row in connection.execute(
+                "SELECT * FROM images WHERE favorite_at IS NULL AND expires_at<=?", (iso(now_value),)
+            ) if row["id"] not in busy]
 
     def expired_uploads(self, now_value: datetime | None = None) -> list[dict[str, Any]]:
-        cutoff = iso(now_value)
         with self.connect() as connection:
-            rows = connection.execute(
-                """SELECT u.* FROM uploads u WHERE u.expires_at<=?
-                   AND NOT EXISTS (
-                     SELECT 1 FROM jobs j WHERE j.status='running' AND
-                     json_extract(j.request_json,'$.source_asset_id')=u.id
-                   )""",
-                (cutoff,),
-            ).fetchall()
-        return [dict(row) for row in rows]
+            busy = active_asset_ids(connection)
+            return [dict(row) for row in connection.execute(
+                "SELECT * FROM uploads WHERE expires_at<=?", (iso(now_value),)
+            ) if row["id"] not in busy]
 
     def delete_upload_record(self, upload_id: str) -> bool:
         with self._write_lock, self.connect() as connection:

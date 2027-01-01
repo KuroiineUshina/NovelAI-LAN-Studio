@@ -12,7 +12,7 @@ from typing import Any
 
 from .credentials import CredentialStore, CredentialStoreError
 from .database import Database, iso, utc_now
-from .novelai import NovelAIClient, NovelAIError, letterbox_reference
+from .novelai import NovelAIClient, NovelAIError, prepare_character_reference
 from .storage import ImageStorage, StorageActivityGate, StorageBusyError, StorageLocationError
 
 
@@ -131,7 +131,7 @@ class JobManager:
             image = await asyncio.to_thread(self._resolve_reference, item["asset_id"])
             references.append(
                 {
-                    "image": await asyncio.to_thread(letterbox_reference, image),
+                    "image": await asyncio.to_thread(prepare_character_reference, image, model),
                     "kind": item.get("kind") or "character&style",
                     "strength": float(item.get("strength", 1.0)),
                     "fidelity": float(item.get("fidelity", 1.0)),
@@ -253,7 +253,7 @@ class JobManager:
                             ),
                             **{
                                 key: request_data[key]
-                                for key in ("vibe_references", "character_references", "director")
+                                for key in ("vibe_references", "character_references", "director", "quality_preset")
                                 if request_data.get(key)
                             },
                         },
@@ -305,7 +305,8 @@ class JobManager:
         if not self.storage.available:
             return {"images": 0, "uploads": 0, "masks": 0}
         try:
-            with self.storage_gate.activity():
+            # Do not let a job reservation or a favorite move race the expiry snapshot.
+            with self.storage_gate.activity(), self.database._write_lock:
                 return self._cleanup_once_active()
         except StorageBusyError:
             return {"images": 0, "uploads": 0, "masks": 0}

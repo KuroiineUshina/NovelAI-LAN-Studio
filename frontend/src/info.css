@@ -1,5 +1,5 @@
 .info-view { display: grid; gap: var(--x5); }
-.info-drop { position: relative; display: grid; justify-items: center; align-content: center; gap: var(--x1_5); min-height: 220px; padding: var(--x6); border-radius: var(--r4); background: var(--bg-layer-default); color: var(--fg-neutral-subtle); cursor: pointer; transition: background var(--duration-base) var(--ease-standard); }
+.info-drop { position: relative; display: grid; justify-items: center; align-content: center; gap: var(--x1_5); min-height: clamp(220px, 46dvh, 440px); padding: var(--x6); border-radius: var(--r4); background: var(--bg-layer-default); color: var(--fg-neutral-subtle); cursor: pointer; transition: background var(--duration-base) var(--ease-standard); }
 .info-drop:hover, .info-drop.dragging { background: var(--bg-neutral-weak); color: var(--fg-neutral); }
 .info-drop.dragging { outline: 2px dashed var(--fg-brand); outline-offset: -6px; }
 .info-drop.compact { min-height: 0; grid-auto-flow: column; justify-content: start; align-items: center; padding: var(--x3) var(--x4); gap: var(--x2); }

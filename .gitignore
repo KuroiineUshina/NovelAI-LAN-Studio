@@ -39,3 +39,11 @@ AGENTS.md
 
 # Promo video sources and renders
 promo/
+
+native/local.properties
+native/.gradle/
+native/.kotlin/
+native/.idea/
+*.apk
+*.aab
+.env

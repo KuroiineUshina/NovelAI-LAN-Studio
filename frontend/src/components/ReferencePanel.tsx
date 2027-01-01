@@ -17,14 +17,24 @@ export type VibeReferenceItem = VibeReference & { thumbnail_url: string };
 export const MAX_CHARACTER_REFERENCES = 4;
 export const MAX_VIBE_REFERENCES = 16;
 
-const KINDS: Array<{ id: ReferenceKind; label: string }> = [
+const KINDS: Array<{ id: ReferenceKind; label: string; outfit?: boolean }> = [
   { id: "character&style", label: "둘 다" },
   { id: "character", label: "캐릭터" },
   { id: "style", label: "스타일" },
+  { id: "costume", label: "의상", outfit: true },
 ];
+
+/** Character references as the selected model accepts them (strength clamped, V5-only kinds dropped). */
+export function referencesForModel<T extends CharacterReference>(items: T[], modelSpec: ModelSpec | undefined): T[] {
+  const max = modelSpec?.reference_strength_max ?? 1;
+  return items
+    .filter((item) => item.kind !== "costume" || Boolean(modelSpec?.supports_outfit_reference))
+    .map((item) => ({ ...item, strength: Math.min(item.strength, max) }));
+}
 
 interface Props {
   tab: ReferenceTab;
+  inpaint: boolean;
   onTabChange: (tab: ReferenceTab) => void;
   characterRefs: CharacterReferenceItem[];
   onCharacterRefsChange: (items: CharacterReferenceItem[]) => void;
@@ -39,18 +49,20 @@ interface Props {
   onUpload: (file: File) => Promise<SourceAsset | null>;
 }
 
-function Slider({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
+function Slider({ label, value, max = 1, onChange }: { label: string; value: number; max?: number; onChange: (value: number) => void }) {
+  const shown = Math.min(value, max);
   return (
     <label className="reference-slider">
       <span>{label}</span>
-      <input type="range" min="0" max="1" step="0.05" value={value} onChange={(event) => onChange(Number(event.target.value))} />
-      <output>{value.toFixed(2)}</output>
+      <input type="range" min="0" max={max} step={max > 1 ? 0.1 : 0.05} value={shown} onChange={(event) => onChange(Number(event.target.value))} />
+      <output>{shown.toFixed(2)}</output>
     </label>
   );
 }
 
 export function ReferencePanel({
   tab,
+  inpaint,
   onTabChange,
   characterRefs,
   onCharacterRefsChange,
@@ -65,12 +77,21 @@ export function ReferencePanel({
   onUpload,
 }: Props) {
   const [pickerOpen, setPickerOpen] = useState(false);
-  const supported = tab === "character"
-    ? Boolean(modelSpec?.supports_character_reference)
-    : Boolean(modelSpec?.supports_vibe_transfer);
-  const fallbackModel = models.find((item) => (
-    tab === "character" ? item.supports_character_reference : item.supports_vibe_transfer
-  ));
+  const allows = (spec: ModelSpec | undefined) => (
+    tab === "character"
+      ? Boolean(spec?.supports_character_reference) && (!inpaint || Boolean(spec?.supports_reference_inpaint))
+      : Boolean(spec?.supports_vibe_transfer)
+  );
+  const supported = allows(modelSpec);
+  const fallbackModel = models.find(allows);
+  const unsupportedLabel = tab === "character" && inpaint && modelSpec?.supports_character_reference
+    ? `${modelSpec.label}는 인페인트에서 안 돼요`
+    : `${modelSpec?.label ?? "이 모델"}에서는 안 돼요`;
+  const strengthMax = modelSpec?.reference_strength_max ?? 1;
+  const usesFidelity = modelSpec?.reference_uses_fidelity ?? true;
+  const kinds = KINDS.filter((kind) => !kind.outfit || modelSpec?.supports_outfit_reference);
+  const skippedOutfits = tab === "character" && !modelSpec?.supports_outfit_reference
+    && characterRefs.some((item) => item.kind === "costume");
   const count = tab === "character" ? characterRefs.length : vibes.length;
   const limit = tab === "character" ? MAX_CHARACTER_REFERENCES : MAX_VIBE_REFERENCES;
   const otherCount = tab === "character" ? vibes.length : characterRefs.length;
@@ -118,13 +139,14 @@ export function ReferencePanel({
 
       {!supported ? (
         <div className="reference-unsupported">
-          <span>{modelSpec?.label ?? "이 모델"}에서는 안 돼요</span>
+          <span>{unsupportedLabel}</span>
           {fallbackModel ? (
             <button type="button" className="button small" onClick={() => onModelChange(fallbackModel.id)}>{fallbackModel.label}로 바꾸기</button>
           ) : null}
         </div>
       ) : null}
       {otherCount > 0 && count > 0 ? <p className="caption reference-note">한 번에 한 종류만 적용돼요</p> : null}
+      {supported && skippedOutfits ? <p className="caption reference-note">의상 레퍼런스는 V5에서만 적용돼요</p> : null}
 
       {pickerOpen ? (
         <div className="reference-picker">
@@ -164,12 +186,12 @@ export function ReferencePanel({
                 <img src={item.thumbnail_url} alt="" />
                 <div className="reference-controls">
                   <div className="segmented reference-kind" role="radiogroup" aria-label="참고할 부분">
-                    {KINDS.map((kind) => (
+                    {kinds.map((kind) => (
                       <button type="button" role="radio" key={kind.id} aria-checked={item.kind === kind.id} onClick={() => update({ kind: kind.id })}>{kind.label}</button>
                     ))}
                   </div>
-                  <Slider label="강도" value={item.strength} onChange={(strength) => update({ strength })} />
-                  <Slider label="충실도" value={item.fidelity} onChange={(fidelity) => update({ fidelity })} />
+                  <Slider label="강도" value={item.strength} max={strengthMax} onChange={(strength) => update({ strength })} />
+                  {usesFidelity ? <Slider label="충실도" value={item.fidelity} onChange={(fidelity) => update({ fidelity })} /> : null}
                 </div>
                 <button type="button" className="icon-button small weak" aria-label="레퍼런스 빼기" onClick={() => onCharacterRefsChange(characterRefs.filter((_, refIndex) => refIndex !== index))}><X aria-hidden="true" /></button>
               </li>

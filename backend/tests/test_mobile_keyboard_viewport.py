@@ -3,12 +3,25 @@ from __future__ import annotations
 from pathlib import Path
 
 
+import os
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# With a previous Android checkout, also exercise the original WebView contracts.
+LEGACY = Path(os.getenv("STUDIO_LEGACY_ROOT") or PROJECT_ROOT)
+NATIVE = PROJECT_ROOT.parent / "app/src/main"
+KOTLIN = NATIVE / "java/studio/nativeapp"
 
 
-def test_android_keyboard_overlays_without_resizing_webview() -> None:
+
+def test_android_keyboard_uses_platform_insets_or_webview_overlay() -> None:
+    if not (LEGACY / "android").is_dir():
+        manifest = (NATIVE / "AndroidManifest.xml").read_text(encoding="utf-8")
+        assert 'android:windowSoftInputMode="adjustResize"' in manifest
+        assert ".imePadding()" in (KOTLIN / "AppShell.kt").read_text(encoding="utf-8")
+        assert "interactive-widget=overlays-content" in (PROJECT_ROOT / "frontend/index.html").read_text(encoding="utf-8")
+        return
     manifest = (
-        PROJECT_ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
+        LEGACY / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
     ).read_text(encoding="utf-8")
 
     assert 'android:windowSoftInputMode="adjustNothing"' in manifest
@@ -25,8 +38,14 @@ def test_android_back_button_delegates_to_each_active_app_surface() -> None:
     app = (PROJECT_ROOT / "frontend" / "src" / "App.tsx").read_text(
         encoding="utf-8"
     )
+    if not (LEGACY / "android").is_dir():
+        assert "NovelAIStudioBack" in app and "tabHistoryRef.current.pop()" in app
+        assert 'new Event("novelai-system-back", { cancelable: true })' in app
+        assert "BackHandler(" in (KOTLIN / "AppShell.kt").read_text(encoding="utf-8")
+        assert "Dialog(close" in (KOTLIN / "GalleryScreen.kt").read_text(encoding="utf-8")
+        return
     activity = (
-        PROJECT_ROOT
+        LEGACY
         / "android"
         / "app"
         / "src"
@@ -38,7 +57,7 @@ def test_android_back_button_delegates_to_each_active_app_surface() -> None:
         / "MainActivity.java"
     ).read_text(encoding="utf-8")
     offline = (
-        PROJECT_ROOT
+        LEGACY
         / "android"
         / "app"
         / "src"

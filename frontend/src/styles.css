@@ -42,6 +42,7 @@
   --bg-neutral-weak: #25272d;
   --bg-neutral-weak-pressed: #2e3037;
   --bg-neutral-solid: #eceef2;
+  --bg-segment-selected: #40434d;
   --bg-brand-solid: #5f4fd6;
   --bg-brand-solid-pressed: #5243c4;
   --bg-brand-weak: rgba(125, 110, 255, .14);
@@ -53,7 +54,7 @@
   --bg-overlay: rgba(4, 5, 8, .62);
   --fg-neutral: #eceef2;
   --fg-neutral-muted: #a4a8b3;
-  --fg-neutral-subtle: #80858f;
+  --fg-neutral-subtle: #9297a1;
   --fg-placeholder: #6b707b;
   --fg-disabled: #5a5e68;
   --fg-on-brand: #ffffff;
@@ -79,6 +80,7 @@
   --bg-neutral-weak: #ece5d8;
   --bg-neutral-weak-pressed: #e2d9c9;
   --bg-neutral-solid: #2a251e;
+  --bg-segment-selected: #fffaf2;
   --bg-brand-solid: #5b4bd6;
   --bg-brand-solid-pressed: #4d3ec4;
   --bg-brand-weak: rgba(91, 75, 214, .09);
@@ -90,7 +92,7 @@
   --bg-overlay: rgba(40, 32, 20, .38);
   --fg-neutral: #231f19;
   --fg-neutral-muted: #574f43;
-  --fg-neutral-subtle: #6e6558;
+  --fg-neutral-subtle: #62594d;
   --fg-placeholder: #93897a;
   --fg-disabled: #b1a796;
   --fg-on-brand: #ffffff;
@@ -259,7 +261,7 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
 .segmented > button svg { width: 15px; height: 15px; }
 .segmented > button:hover:not([aria-checked="true"]):not([aria-selected="true"]):not([aria-pressed="true"]):not(.active) { color: var(--fg-neutral); }
 .segmented > button[aria-checked="true"], .segmented > button[aria-selected="true"], .segmented > button[aria-pressed="true"], .segmented > button.active {
-  background: var(--bg-layer-floating); color: var(--fg-neutral); box-shadow: 0 1px 3px rgba(0, 0, 0, .25), 0 0 0 1px var(--stroke-neutral-subtle);
+  background: var(--bg-segment-selected); color: var(--fg-neutral); box-shadow: 0 1px 3px rgba(0, 0, 0, .25), 0 0 0 1px var(--stroke-neutral-subtle);
 }
 :root[data-theme="light"] .segmented > button[aria-checked="true"], :root[data-theme="light"] .segmented > button[aria-selected="true"], :root[data-theme="light"] .segmented > button[aria-pressed="true"], :root[data-theme="light"] .segmented > button.active { box-shadow: 0 1px 3px rgba(16, 18, 24, .12), 0 0 0 1px var(--stroke-neutral-subtle); }
 
@@ -268,7 +270,7 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
 .tabs > button { position: relative; flex: 0 0 auto; min-height: 40px; padding: 0 var(--x3); border: 0; background: transparent; color: var(--fg-neutral-subtle); font-size: var(--t4); font-weight: var(--w-bold); }
 .tabs > button:hover { color: var(--fg-neutral); }
 .tabs > button[aria-selected="true"], .tabs > button.active { color: var(--fg-neutral); }
-.tabs > button[aria-selected="true"]::after, .tabs > button.active::after { content: ""; position: absolute; left: var(--x3); right: var(--x3); bottom: 0; height: 2px; border-radius: 2px; background: var(--fg-neutral); }
+.tabs > button[aria-selected="true"]::after, .tabs > button.active::after { content: ""; position: absolute; left: var(--x3); right: var(--x3); bottom: 5px; height: 2px; border-radius: 2px; background: var(--fg-neutral); }
 
 /* ---------- Chip ---------- */
 .chip {
@@ -459,7 +461,7 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
   .header-brand { order: 1; }
   .topbar-status { order: 2; }
   .header-nav { order: 3; flex: 1 0 100%; margin: 0 calc(var(--gutter) * -1); padding: 0 var(--gutter) var(--x2); overflow-x: auto; gap: var(--x1); }
-  .header-nav button { flex: 0 0 auto; height: 34px; padding: 0 var(--x3); font-size: var(--t3); }
+  .header-nav button { flex: 1 0 auto; justify-content: center; height: 36px; padding: 0 var(--x2_5); font-size: var(--t3); }
   .header-nav button svg { display: none; }
   .page { padding: var(--x4) var(--gutter) var(--x16); gap: var(--x4); }
   .page-header h1 { font-size: var(--t7); line-height: var(--lh7); }
@@ -468,5 +470,17 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea { font-size: 16px; min-height: 44px; }
   .button { min-height: 44px; }
   .button.small, .button.compact-button { min-height: 36px; }
+  .icon-button { width: 40px; height: 40px; }
+  .icon-button.small { width: 32px; height: 32px; }
   .modal-form, .dialog { padding: var(--x5); border-radius: var(--r4); }
 }
+
+dialog.draft-conflict {
+  margin: auto; width: min(640px, 94vw); max-height: 85dvh; overflow: auto;
+  background: var(--bg-layer-default); color: inherit; border: 0;
+}
+dialog.draft-conflict:not([open]) { display: none; }
+dialog.draft-conflict::backdrop { background: var(--bg-overlay); }
+.draft-conflict fieldset { min-width: 0; border-radius: var(--r3); padding: var(--x3); margin: var(--x2) 0; }
+.draft-conflict label { display: grid; grid-template-columns: auto 1fr; gap: var(--x2); align-items: center; cursor: pointer; }
+.draft-conflict pre { margin: 0 0 var(--x3); grid-column: 2; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 10em; overflow: auto; font: inherit; }

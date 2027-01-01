@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import re
 import zipfile
 from dataclasses import dataclass
@@ -15,8 +16,23 @@ from .config import MODELS
 
 
 IMAGE_API_BASE = "https://image.novelai.net"
-# Precise Reference images must be letterboxed (black) onto one of these canvases.
+# V4.5 Precise Reference images must be letterboxed (black) onto one of these canvases.
 CHARACTER_REFERENCE_CANVASES = ((1024, 1536), (1536, 1024), (1472, 1472))
+
+
+def _v5_reference_buckets() -> tuple[tuple[int, int], ...]:
+    # Portrait half of the V5 Precise Reference table: width -> heights (step 64).
+    columns = (
+        (256, 4096, 3328), (320, 3264, 2752), (384, 2688, 2368), (448, 2304, 2112),
+        (512, 2048, 1856), (576, 1792, 1664), (640, 1600, 1536), (704, 1472, 1408),
+        (768, 1344, 1280), (832, 1216, 1216), (896, 1152, 1152), (960, 1088, 1088),
+    )
+    portrait = [(width, height) for width, top, bottom in columns for height in range(top, bottom - 1, -64)]
+    return (*portrait, (1024, 1024), *((height, width) for width, height in reversed(portrait)))
+
+
+# V5 references are cropped (not padded) to the nearest of these ~1 MP aspect buckets.
+V5_REFERENCE_BUCKETS = _v5_reference_buckets()
 
 
 def infill_mask(mask_bytes: bytes, width: int, height: int) -> bytes:
@@ -94,6 +110,61 @@ def letterbox_reference(image_bytes: bytes) -> bytes:
     output = io.BytesIO()
     canvas.save(output, format="PNG")
     return output.getvalue()
+
+
+def choose_v5_bucket(width: int, height: int) -> tuple[int, int]:
+    target = math.log(max(1, width) / max(1, height))
+    return min(V5_REFERENCE_BUCKETS, key=lambda size: abs(target - math.log(size[0] / size[1])))
+
+
+def _has_stealth_marker(alpha: Any) -> bool:
+    """NovelAI hides metadata in the alpha LSBs, column by column."""
+    marker = b"stealth_pngcomp"
+    bits = len(marker) * 8
+    width, height = alpha.size
+    if width * height < bits:
+        return False
+    value = bytearray()
+    current = 0
+    for index in range(bits):
+        current = (current << 1) | (alpha.getpixel((index // height, index % height)) & 1)
+        if index % 8 == 7:
+            value.append(current)
+            current = 0
+    return bytes(value) == marker
+
+
+def bucket_reference(image_bytes: bytes) -> bytes:
+    """Scale-to-cover and centre-crop onto the nearest V5 bucket, keeping alpha."""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(image_bytes)) as source:
+        has_alpha = source.mode in {"RGBA", "LA", "PA"} or (
+            source.mode == "P" and "transparency" in source.info
+        )
+        image = source.convert("RGBA" if has_alpha else "RGB")
+    if has_alpha:
+        alpha = image.getchannel("A")
+        if _has_stealth_marker(alpha):
+            # Clear the hidden metadata bits so they do not read as content.
+            image.putalpha(alpha.point(lambda value: 255 if value == 254 else 0 if value == 1 else value))
+    bucket = choose_v5_bucket(image.width, image.height)
+    scale = max(bucket[0] / image.width, bucket[1] / image.height)
+    resized = image.resize(
+        (max(bucket[0], math.floor(image.width * scale + 0.5)), max(bucket[1], math.floor(image.height * scale + 0.5))),
+        Image.Resampling.LANCZOS,
+    )
+    left = (resized.width - bucket[0]) // 2
+    top = (resized.height - bucket[1]) // 2
+    output = io.BytesIO()
+    resized.crop((left, top, left + bucket[0], top + bucket[1])).save(output, format="PNG")
+    return output.getvalue()
+
+
+def prepare_character_reference(image_bytes: bytes, model: str) -> bytes:
+    if MODELS[model].family == "v5":
+        return bucket_reference(image_bytes)
+    return letterbox_reference(image_bytes)
 
 
 @dataclass
@@ -421,7 +492,14 @@ class NovelAIClient:
                     "normalize_reference_strength_multiple": False,
                 }
             )
+        reference_spec = MODELS.get(request_data["model"])
+        if character_references and request_data["mode"] == "inpaint" and not (
+            reference_spec and reference_spec.supports_reference_inpaint
+        ):
+            # V5 inpainting does not take Precise References yet.
+            character_references = None
         if character_references:
+            uses_fidelity = reference_spec is None or reference_spec.reference_uses_fidelity
             request_parameters.update(
                 {
                     "director_reference_images": [
@@ -439,9 +517,10 @@ class NovelAIClient:
                     "director_reference_strength_values": [
                         item["strength"] for item in character_references
                     ],
-                    # NovelAI's UI "Fidelity" is sent inverted.
+                    # NovelAI's UI "Fidelity" is sent inverted; V5 has none and sends 0.
                     "director_reference_secondary_strength_values": [
-                        round(1 - item["fidelity"], 4) for item in character_references
+                        round(1 - item["fidelity"], 4) if uses_fidelity else 0.0
+                        for item in character_references
                     ],
                 }
             )

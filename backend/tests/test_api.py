@@ -122,6 +122,7 @@ def test_generation_draft_persists(client: TestClient):
         "nsfw_enabled": False,
         "nsfw_prompt": "kept while off",
         "character_preset_ids": ["preset-a", "preset-b"],
+        "character_outfit_ids": {"preset-a": "outfit-1"},
         "model": "nai-diffusion-5-curated",
         "parameters": {
             "width": 832,

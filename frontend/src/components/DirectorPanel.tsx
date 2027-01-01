@@ -9,7 +9,7 @@ const TOOLS: Array<{ id: DirectorTool; label: string }> = [
   { id: "sketch", label: "스케치" },
   { id: "bg-removal", label: "배경 제거" },
   { id: "declutter", label: "정리" },
-  { id: "declutter-keep-bubbles", label: "정리 · 말풍선 유지" },
+  { id: "declutter-keep-bubbles", label: "정리(말풍선 유지)" },
 ];
 
 const EMOTIONS: Array<[string, string]> = [

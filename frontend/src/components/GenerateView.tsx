@@ -20,6 +20,7 @@ import type {
 import { InpaintCanvas, type InpaintCanvasHandle } from "./InpaintCanvas";
 import {
   ReferencePanel,
+  referencesForModel,
   type CharacterReferenceItem,
   type ReferenceTab,
   type VibeReferenceItem,
@@ -78,7 +79,7 @@ const SIZE_PRESET_GROUPS = [
   {
     id: "galaxy-z-fold7-main",
     label: "9:10",
-    description: "Galaxy Z Fold7 내부 · 원본 82:91 근사",
+    description: "Galaxy Z Fold7 내부, 원본 82:91 근사",
     presets: [
       { id: "fold7-main-portrait", label: "Fold7 내부", ratio: "9:10 (≈82:91)", width: 1152, height: 1280 },
     ],
@@ -86,7 +87,7 @@ const SIZE_PRESET_GROUPS = [
   {
     id: "ipad-air4",
     label: "16:23",
-    description: "iPad Air 4 · 원본 41:59 근사",
+    description: "iPad Air 4, 원본 41:59 근사",
     presets: [
       { id: "ipad-air4-portrait", label: "iPad Air 4", ratio: "16:23 (≈41:59)", width: 1024, height: 1472 },
     ],
@@ -219,6 +220,13 @@ export function GenerateView({
   const descriptionNegativePrompt = generationDraft.description_negative_prompt;
   const nsfwPrompt = generationDraft.nsfw_prompt ?? "";
   const selectedPresetIds = generationDraft.character_preset_ids;
+  const outfitIds = generationDraft.character_outfit_ids ?? {};
+  const pickOutfit = (presetId: string, outfitId: string) => {
+    const next = { ...outfitIds };
+    if (outfitId) next[presetId] = outfitId;
+    else delete next[presetId];
+    onGenerationDraftChange({ ...generationDraft, character_outfit_ids: next });
+  };
   const model = generationDraft.model;
   const parameters = generationDraft.parameters;
   const selectedQualityPreset = qualityPresets.find(
@@ -339,7 +347,8 @@ export function GenerateView({
 
   // Only the active reference kind is sent, and only when the model supports it.
   const activeCharacterRefs = usesReferences && referenceTab === "character" && modelSpec?.supports_character_reference
-    ? characterRefs
+    && (mode !== "inpaint" || modelSpec.supports_reference_inpaint)
+    ? referencesForModel(characterRefs, modelSpec)
     : [];
   const activeVibes = usesReferences && referenceTab === "vibe" && modelSpec?.supports_vibe_transfer ? vibes : [];
   const anlasEstimate = useMemo(() => estimateAnlasCost({
@@ -660,6 +669,10 @@ export function GenerateView({
         nsfw_enabled: usesPrompt ? generationDraft.nsfw_enabled : false,
         nsfw_prompt: usesPrompt && generationDraft.nsfw_enabled ? nsfwPrompt.trim() : "",
         character_preset_ids: selectedPresetIds,
+        character_outfit_ids: Object.fromEntries(
+          selectedPresetIds.filter((presetId) => outfitIds[presetId]).map((presetId) => [presetId, outfitIds[presetId]]),
+        ),
+        quality_preset_id: usesPrompt ? generationDraft.quality_preset_id : null,
         source_asset_id: selectedSource?.id ?? null,
         mask_asset_id: maskId,
         character_references: activeCharacterRefs.map(({ asset_id, kind, strength, fidelity }) => ({ asset_id, kind, strength, fidelity })),
@@ -791,7 +804,7 @@ export function GenerateView({
                       aria-controls="quality-prompt-panel"
                       onClick={() => setPromptTab("quality")}
                     >
-                      품질{selectedQualityPreset ? <small className="prompt-tab-meta">{selectedQualityPreset.name}{qualityPresetChanged ? " · 수정됨" : ""}</small> : null}
+                      품질{selectedQualityPreset ? <small className="prompt-tab-meta">{selectedQualityPreset.name}{qualityPresetChanged ? " (수정됨)" : ""}</small> : null}
                     </button>
                     <button
                       type="button"
@@ -869,6 +882,7 @@ export function GenerateView({
             {usesReferences ? (
               <ReferencePanel
                 tab={referenceTab}
+                inpaint={mode === "inpaint"}
                 onTabChange={setReferenceTab}
                 characterRefs={characterRefs}
                 onCharacterRefsChange={setCharacterRefs}
@@ -934,6 +948,24 @@ export function GenerateView({
                   ))}
                 </ol>
               ) : null}
+              {selectedPresets.some((preset) => preset.outfits?.length) ? (
+                <div className="character-outfits">
+                  <span className="caption">의상</span>
+                  {selectedPresets.filter((preset) => preset.outfits?.length).map((preset) => (
+                    <label className="character-outfit-row" key={preset.id}>
+                      <strong>{preset.name}</strong>
+                      <select
+                        aria-label={`${preset.name} 의상`}
+                        value={preset.outfits.some((outfit) => outfit.id === outfitIds[preset.id]) ? outfitIds[preset.id] : ""}
+                        onChange={(event) => pickOutfit(preset.id, event.target.value)}
+                      >
+                        <option value="">기본</option>
+                        {preset.outfits.map((outfit) => <option key={outfit.id} value={outfit.id}>{outfit.name}</option>)}
+                      </select>
+                    </label>
+                  ))}
+                </div>
+              ) : null}
               {characterSets.length ? (
                 <div className="character-sets">
                   <span className="caption">세트</span>
@@ -945,7 +977,7 @@ export function GenerateView({
                           className="chip"
                           onClick={() => applyCharacterSet(characterSet)}
                           aria-pressed={characterSetIsActive(characterSet)}
-                          title={characterSet.members.map((member) => member.name).join(" · ")}
+                          title={characterSet.members.map((member) => member.name).join(", ")}
                         >
                           {characterSet.name}
                         </button>
@@ -978,8 +1010,8 @@ export function GenerateView({
                     <button
                       type="button"
                       className="icon-button weak dimension-swap"
-                      aria-label="가로·세로 바꾸기"
-                      title="가로·세로 바꾸기"
+                      aria-label="가로와 세로 바꾸기"
+                      title="가로와 세로 바꾸기"
                       onClick={() => onGenerationDraftChange({
                         ...generationDraft,
                         parameters: {
@@ -1039,7 +1071,7 @@ export function GenerateView({
                     </div>
                   </div>
                   <details className="disclosure advanced-disclosure" open={advanced} onToggle={(event) => setAdvanced(event.currentTarget.open)}>
-                    <summary>고급 <small>{parameters.steps}단계 · 가이던스 {parameters.guidance}{parameters.seed !== null ? ` · 시드 ${parameters.seed}` : ""}</small></summary>
+                    <summary>고급 <small>{parameters.steps}단계, 가이던스 {parameters.guidance}{parameters.seed !== null ? `, 시드 ${parameters.seed}` : ""}</small></summary>
                     <div className="advanced-grid">
                       <label className="field"><span className="field-label">단계</span><input type="number" min="1" max="50" value={parameters.steps} onChange={(event) => updateNumber("steps", Number(event.target.value))} /></label>
                       <label className="field"><span className="field-label">가이던스</span><input type="number" min="0.1" max="20" step="0.1" value={parameters.guidance} onChange={(event) => updateNumber("guidance", Number(event.target.value))} /></label>
@@ -1172,7 +1204,7 @@ export function GenerateView({
             <h2>인물 세트 저장</h2>
             <label className="field">
               <span className="field-label">이름</span>
-              <input autoFocus required maxLength={80} value={characterSetName} onChange={(event) => setCharacterSetName(event.target.value)} placeholder="예: 하린·도윤" />
+              <input autoFocus required maxLength={80} value={characterSetName} onChange={(event) => setCharacterSetName(event.target.value)} placeholder="예: 하린과 도윤" />
             </label>
             <ol className="character-order">
               {selectedPresets.map((preset, index) => (

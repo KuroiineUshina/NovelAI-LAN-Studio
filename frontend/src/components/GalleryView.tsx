@@ -519,7 +519,7 @@ export function GalleryView({ refreshSignal, onEdit, onReuse, onChanged, notify 
             </button>
             {image.settings.nsfw_enabled ? <span className="image-card-flag">NSFW</span> : null}
             <div className="image-card-info" aria-hidden="true">
-              <span>{image.width}×{image.height} · {expiryLabel(image.expires_at)}</span>
+              <span>{image.width}×{image.height}, {expiryLabel(image.expires_at)}</span>
               {image.tags.length ? <span className="image-card-tags">{image.tags.map((tag) => `#${tag.name}`).join(" ")}</span> : null}
             </div>
             <div className="image-card-actions">
@@ -591,7 +591,7 @@ export function GalleryView({ refreshSignal, onEdit, onReuse, onChanged, notify 
                   </div>
                 </div>
                 <div className="detail-actions">
-                  <button type="button" className="button primary" onClick={() => openReuse(detail)}>프롬프트·설정 가져오기</button>
+                  <button type="button" className="button primary" onClick={() => openReuse(detail)}>프롬프트와 설정 가져오기</button>
                   <button type="button" className="button secondary" onClick={() => { onEdit(detail); closeDetail(); }}><Pencil aria-hidden="true" strokeWidth={1.8} />편집</button>
                   <button type="button" className="button danger" onClick={() => void deleteImage(detail)} aria-label="영구 삭제" title="영구 삭제"><Trash2 aria-hidden="true" strokeWidth={1.8} /></button>
                 </div>
@@ -614,6 +614,9 @@ export function GalleryView({ refreshSignal, onEdit, onReuse, onChanged, notify 
                       <div><dt>모델</dt><dd>{detail.model}</dd></div>
                       <div><dt>크기</dt><dd>{detail.width}×{detail.height}</dd></div>
                       <div><dt>시드</dt><dd>{detail.seed ?? "없음"}</dd></div>
+                      {detail.settings.quality_preset ? (
+                        <div><dt>품질 프리셋</dt><dd>{detail.settings.quality_preset.name}{detail.settings.quality_preset.modified ? " (수정됨)" : ""}</dd></div>
+                      ) : null}
                       <div><dt>보관</dt><dd>{expiryLabel(detail.expires_at)}</dd></div>
                     </dl>
                     <div className="detail-prompts">
@@ -663,7 +666,7 @@ export function GalleryView({ refreshSignal, onEdit, onReuse, onChanged, notify 
             <button type="button" className="icon-button modal-close" onClick={closeReuse} aria-label="닫기"><X aria-hidden="true" strokeWidth={1.8} /></button>
             <div className="stack tight">
               <h2>가져올 항목</h2>
-              <p className="caption">{new Date(reuseTarget.created_at).toLocaleString()} · {reuseTarget.model} · {reuseTarget.width}×{reuseTarget.height}</p>
+              <p className="caption">{new Date(reuseTarget.created_at).toLocaleString()}, {reuseTarget.model}, {reuseTarget.width}×{reuseTarget.height}</p>
             </div>
             <div className="row">
               <button type="button" className="text-button" onClick={() => setAllReuseOptions(true)}>모두 선택</button>
@@ -702,7 +705,7 @@ export function GalleryView({ refreshSignal, onEdit, onReuse, onChanged, notify 
             <button type="button" className="icon-button modal-close" onClick={closeDiscordSend} disabled={discordBusy} aria-label="닫기"><X aria-hidden="true" strokeWidth={1.8} /></button>
             <div className="stack tight">
               <h2>Discord로 보내기</h2>
-              <p className="caption">{new Date(discordTarget.created_at).toLocaleString()} · {discordTarget.width}×{discordTarget.height} · {discordTarget.mime_type}</p>
+              <p className="caption">{new Date(discordTarget.created_at).toLocaleString()}, {discordTarget.width}×{discordTarget.height}, {discordTarget.mime_type}</p>
             </div>
             {webhooks.length ? (
               <label className="field">
@@ -723,7 +726,7 @@ export function GalleryView({ refreshSignal, onEdit, onReuse, onChanged, notify 
               <label className="switch">
                 <input type="checkbox" checked={includeDiscordMetadata} onChange={(event) => setIncludeDiscordMetadata(event.target.checked)} />
                 <span className="switch-track" aria-hidden="true" />
-                <span className="switch-label"><strong>프롬프트·설정 JSON 첨부</strong></span>
+                <span className="switch-label"><strong>프롬프트와 설정 JSON 첨부</strong></span>
               </label>
             </div>
             {discordError ? <p className="error-message" role="alert">{discordError}</p> : null}

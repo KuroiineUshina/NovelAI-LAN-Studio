@@ -48,7 +48,7 @@ def test_mcp_reads_context_and_applies_description_prompts_and_nsfw(tmp_path: Pa
         preset = client.post(
             "/api/presets",
             json={
-                "name": "규나나",
+                "name": "테스트 인물",
                 "tag_name": "gyunana",
                 "subject_type": "girl",
                 "prompt": "girl, pink hair, blue eyes, fox ears, shark tail",
@@ -77,7 +77,7 @@ def test_mcp_reads_context_and_applies_description_prompts_and_nsfw(tmp_path: Pa
         assert context["current_prompts"]["negative_description"] == "old scene negative"
         assert context["current_prompts"]["nsfw_enabled"] is True
         assert context["subject_counts"]["girl"] == 1
-        assert context["active_characters"][0]["name"] == "규나나"
+        assert context["active_characters"][0]["name"] == "테스트 인물"
         assert context["active_characters"][0]["position"] == 1
         assert "pink hair" in context["active_characters"][0]["prompt"]
         assert "token" not in str(context).lower()

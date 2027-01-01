@@ -5,7 +5,14 @@ from pathlib import Path
 from backend.tests.frontend_sources import all_frontend_css
 
 
+import os
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# With a previous Android checkout, also exercise the original WebView contracts.
+LEGACY = Path(os.getenv("STUDIO_LEGACY_ROOT") or PROJECT_ROOT)
+NATIVE = PROJECT_ROOT.parent / "app/src/main"
+KOTLIN = NATIVE / "java/studio/nativeapp"
+
 
 
 def test_web_theme_is_applied_before_react_and_has_one_tap_toggle() -> None:
@@ -73,8 +80,15 @@ def test_image_results_have_motion_with_reduced_motion_fallback() -> None:
 
 
 def test_android_offline_gallery_shares_theme() -> None:
+    if not (LEGACY / "android").is_dir():
+        shell = (KOTLIN / "AppShell.kt").read_text(encoding="utf-8")
+        activity = (KOTLIN / "MainActivity.kt").read_text(encoding="utf-8")
+        assert 'putString("theme",value)' in activity
+        assert 'MaterialTheme(colorScheme=if(dark)night else daylight' in shell
+        assert '2->Gallery(s)' in shell
+        return
     offline = (
-        PROJECT_ROOT
+        LEGACY
         / "android"
         / "app"
         / "src"
@@ -90,7 +104,7 @@ def test_android_offline_gallery_shares_theme() -> None:
     assert 'id=\"themeToggle\"' in offline
 
 
-def test_borderless_ui_and_warm_light_theme_cover_web_and_android() -> None:
+def test_borderless_web_and_warm_light_theme_cover_web_and_android() -> None:
     styles = all_frontend_css()
     index = (PROJECT_ROOT / "frontend" / "index.html").read_text(
         encoding="utf-8"
@@ -98,8 +112,16 @@ def test_borderless_ui_and_warm_light_theme_cover_web_and_android() -> None:
     app = (PROJECT_ROOT / "frontend" / "src" / "App.tsx").read_text(
         encoding="utf-8"
     )
+    if not (LEGACY / "android").is_dir():
+        shell = (KOTLIN / "AppShell.kt").read_text(encoding="utf-8").lower()
+        for source in (styles, index, app):
+            assert "#f3eee4" in source
+        assert "#fffaf2" in styles and "transition: background-color .2s" not in styles
+        assert "body *:not(.spinner) { border-color: transparent !important; }" in styles
+        assert "0xfff3eee4" in shell and "0xfffffaf2" in shell
+        return
     offline = (
-        PROJECT_ROOT
+        LEGACY
         / "android"
         / "app"
         / "src"
@@ -111,7 +133,7 @@ def test_borderless_ui_and_warm_light_theme_cover_web_and_android() -> None:
         / "OfflineGalleryPage.java"
     ).read_text(encoding="utf-8")
     input_background = (
-        PROJECT_ROOT
+        LEGACY
         / "android"
         / "app"
         / "src"
@@ -121,7 +143,7 @@ def test_borderless_ui_and_warm_light_theme_cover_web_and_android() -> None:
         / "input_background.xml"
     ).read_text(encoding="utf-8")
     secondary_button = (
-        PROJECT_ROOT
+        LEGACY
         / "android"
         / "app"
         / "src"

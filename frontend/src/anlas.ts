@@ -114,18 +114,18 @@ export function estimateAnlasCost({
   const referenceExtra = character_reference_count * CHARACTER_REFERENCE_COST
     + Math.max(0, vibe_count - VIBE_FREE_COUNT) * VIBE_EXTRA_COST;
   const total = perImage * billedImages + referenceExtra * count;
-  const referenceNote = referenceExtra > 0 ? ` · 레퍼런스 +${(referenceExtra * count).toLocaleString()}` : "";
+  const referenceNote = referenceExtra > 0 ? `, 레퍼런스 +${(referenceExtra * count).toLocaleString()}` : "";
 
   return {
     total,
     per_image: perImage,
     free_images: freeImages,
     note: (v5LimitExhausted
-      ? `V5 무료 한도 소진 · ${perImage.toLocaleString()} ANLAS × ${count}장`
+      ? `V5 무료 한도 소진, ${perImage.toLocaleString()} ANLAS × ${count}장`
       : freeImages > 0
       ? count === 1
         ? "Opus 무료"
-        : `Opus 무료 1장 · 유료 ${billedImages}장`
+        : `Opus 무료 1장, 유료 ${billedImages}장`
       : `${perImage.toLocaleString()} ANLAS × ${count}장`) + referenceNote,
   };
 }

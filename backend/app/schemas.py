@@ -12,7 +12,8 @@ GenerationMode = Literal["txt2img", "img2img", "inpaint", "upscale", "director"]
 DirectorTool = Literal[
     "bg-removal", "lineart", "sketch", "colorize", "emotion", "declutter", "declutter-keep-bubbles"
 ]
-ReferenceKind = Literal["character", "style", "character&style"]
+# "costume" is NovelAI's wire name for the V5-only Outfit reference.
+ReferenceKind = Literal["character", "style", "character&style", "costume"]
 EMOTIONS = (
     "neutral", "happy", "sad", "angry", "scared", "surprised", "tired", "excited", "nervous",
     "thinking", "confused", "shy", "disgusted", "smug", "bored", "laughing", "irritated",
@@ -32,6 +33,18 @@ class CharacterPresetInput(BaseModel):
     sort_order: int = Field(default=0, ge=-10_000, le=10_000)
 
     @field_validator("name", "tag_name", "prompt", "negative_prompt")
+    @classmethod
+    def strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class CharacterOutfitInput(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    prompt: str = Field(min_length=1, max_length=8_000)
+    negative_prompt: str = Field(default="", max_length=8_000)
+    sort_order: int = Field(default=0, ge=-10_000, le=10_000)
+
+    @field_validator("name", "prompt", "negative_prompt")
     @classmethod
     def strip_text(cls, value: str) -> str:
         return value.strip()
@@ -154,7 +167,9 @@ class VibeReferenceInput(BaseModel):
 class CharacterReferenceInput(BaseModel):
     asset_id: str = Field(min_length=1, max_length=80)
     kind: ReferenceKind = "character&style"
-    strength: float = Field(default=1.0, ge=0, le=1)
+    # Up to 1.0 on V4.5 and 5.0 on V5; the model check happens in GenerationRequest.
+    strength: float = Field(default=1.0, ge=0, le=5)
+    # V4.5 only. V5 has no Fidelity control.
     fidelity: float = Field(default=1.0, ge=0, le=1)
 
 
@@ -190,6 +205,10 @@ class GenerationRequest(BaseModel):
     nsfw_enabled: bool = False
     nsfw_prompt: str = Field(default="", max_length=32_000)
     character_preset_ids: list[str] = Field(default_factory=list)
+    # Outfit picked per character: preset id -> outfit id. Its prompt is appended to the character's.
+    character_outfit_ids: dict[str, str] = Field(default_factory=dict, max_length=22)
+    # Which quality preset the prompt came from, recorded on the images for the gallery.
+    quality_preset_id: str | None = Field(default=None, max_length=80)
     source_asset_id: str | None = None
     mask_asset_id: str | None = None
     vibe_references: list[VibeReferenceInput] = Field(
@@ -250,13 +269,23 @@ class GenerationRequest(BaseModel):
                 raise ValueError("디렉터 도구는 한 번에 한 장만 처리할 수 있습니다.")
         model = MODELS[self.model]
         if self.mode in {"upscale", "director"} and (self.vibe_references or self.character_references):
-            raise ValueError("레퍼런스는 생성·변형·인페인트에서만 쓸 수 있습니다.")
+            raise ValueError("레퍼런스는 생성, 변형, 인페인트에서만 쓸 수 있습니다.")
         if self.vibe_references and self.character_references:
             raise ValueError("바이브 트랜스퍼와 캐릭터 레퍼런스는 함께 쓸 수 없습니다.")
         if self.vibe_references and not model.supports_vibe_transfer:
             raise ValueError(f"{model.label}은 바이브 트랜스퍼를 지원하지 않습니다. V4.5 모델을 골라 주세요.")
-        if self.character_references and not model.supports_character_reference:
-            raise ValueError(f"{model.label}은 캐릭터 레퍼런스를 지원하지 않습니다. V4.5 모델을 골라 주세요.")
+        if self.character_references:
+            if not model.supports_character_reference:
+                raise ValueError(f"{model.label}은 캐릭터 레퍼런스를 지원하지 않습니다. V5나 V4.5 모델을 골라 주세요.")
+            if self.mode == "inpaint" and not model.supports_reference_inpaint:
+                raise ValueError(f"{model.label}은 인페인트에서 캐릭터 레퍼런스를 쓸 수 없습니다.")
+            for reference in self.character_references:
+                if reference.strength > model.reference_strength_max:
+                    raise ValueError(
+                        f"{model.label}의 레퍼런스 강도는 {model.reference_strength_max:g}까지입니다."
+                    )
+                if reference.kind == "costume" and not model.supports_outfit_reference:
+                    raise ValueError(f"{model.label}은 의상 레퍼런스를 지원하지 않습니다.")
         if len(self.character_preset_ids) > model.max_characters:
             raise ValueError(f"{model.label}은 인물을 최대 {model.max_characters}명까지 지원합니다.")
         return self
@@ -286,6 +315,7 @@ class GenerationDraft(BaseModel):
     # Kept even while NSFW is off; only sent to NovelAI when nsfw_enabled is true.
     nsfw_prompt: str = Field(default="", max_length=32_000)
     character_preset_ids: list[str] = Field(default_factory=list, max_length=22)
+    character_outfit_ids: dict[str, str] = Field(default_factory=dict, max_length=22)
     model: str = "nai-diffusion-5-full"
     parameters: GenerationParameters = Field(default_factory=GenerationParameters)
 
@@ -317,8 +347,10 @@ class GenerationDraft(BaseModel):
 
 
 class GenerationDraftSyncInput(BaseModel):
+    server: str | None = Field(default=None, max_length=80)
     client_id: str = Field(min_length=8, max_length=80, pattern=r"^[A-Za-z0-9._:-]+$")
     draft: GenerationDraft
+    base: GenerationDraft | None = None
 
 
 class DeviceApprovalRequestInput(BaseModel):

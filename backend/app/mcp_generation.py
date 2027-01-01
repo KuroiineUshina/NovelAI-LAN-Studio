@@ -218,13 +218,15 @@ def register_generation_tools(
         title="NovelAI 이미지 생성 후 폴더에 저장 (Anlas 소모 가능)",
         description=(
             "사용자가 이 도구로 그림을 뽑으라고 명시했을 때만 호출하세요. 장면 프롬프트 초안 작업"
-            "(get_prompt_context·apply_description_prompts) 흐름에서는 절대 부르지 않습니다. "
+            "(get_prompt_context, apply_description_prompts) 흐름에서는 절대 부르지 않습니다. "
             "공유 초안은 건드리지 않고, 넘긴 프롬프트로 바로 생성해 PNG를 output_dir에 저장한 뒤 "
             "(Studio 갤러리에는 남기지 않음) "
-            "경로·seed·알파 여부·Anlas 변화량을 돌려줍니다. source_image_path가 있으면 img2img, "
+            "경로, seed, 알파 여부, Anlas 변화량을 돌려줍니다. source_image_path가 있으면 img2img, "
             "mask_image_path(흰색=다시 그릴 부분, 원본과 같은 크기의 PNG)까지 있으면 인페인트입니다. "
-            "character_reference_paths는 V4.5 모델 전용, vibe_image_paths는 V4/V4.5 전용이며 둘을 함께 "
-            "쓸 수 없습니다. use_draft_quality가 true면 현재 초안의 품질 P·N을 앞에 붙입니다."
+            "character_reference_paths는 V5와 V4.5에서 쓸 수 있습니다(장당 5 Anlas). V5는 강도 0~5, "
+            "충실도 없음, 의상 레퍼런스(kind=costume) 가능, 인페인트에서는 불가입니다. V4.5는 강도 0~1과 "
+            "충실도를 씁니다. vibe_image_paths는 V4/V4.5 전용이며 캐릭터 레퍼런스와 함께 쓸 수 없습니다. "
+            "use_draft_quality가 true면 현재 초안의 품질 P, N을 앞에 붙입니다."
         ),
         annotations=SPENDING,
         structured_output=True,
@@ -247,7 +249,7 @@ def register_generation_tools(
         strength: float = 0.7,
         noise: float = 0.2,
         character_reference_paths: list[str] | None = None,
-        character_reference_kind: Literal["character", "style", "character&style"] = "character&style",
+        character_reference_kind: Literal["character", "style", "character&style", "costume"] = "character&style",
         character_reference_strength: float = 1.0,
         character_reference_fidelity: float = 1.0,
         vibe_image_paths: list[str] | None = None,
@@ -292,6 +294,7 @@ def register_generation_tools(
                 "model": chosen_model,
                 "quality_prompt": draft.quality_prompt if use_draft_quality else "",
                 "quality_negative_prompt": draft.quality_negative_prompt if use_draft_quality else "",
+                "quality_preset_id": draft.quality_preset_id if use_draft_quality else None,
                 "description_prompt": prompt,
                 "description_negative_prompt": negative_prompt,
                 "nsfw_enabled": False,

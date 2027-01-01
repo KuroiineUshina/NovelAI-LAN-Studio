@@ -25,6 +25,7 @@ from . import __version__
 
 from .autostart import AutostartError, get_autostart_status, set_autostart_enabled
 
+from .native_inputs import integrity_headers, install as install_native_inputs
 from .config import (
     DEFAULT_PORT,
     DEVICE_APPROVAL_TTL_MINUTES,
@@ -39,7 +40,7 @@ from .config import (
 from . import clipboard
 from .claude import ClaudeIntegration, McpActivityASGI
 from .credentials import CredentialStore, CredentialStoreError
-from .database import Database, iso, utc_now
+from .database import Database, active_asset_ids, iso, utc_now
 from .discord_webhook import (
     DiscordWebhookClient,
     DiscordWebhookError,
@@ -52,6 +53,7 @@ from .image_info import read_image_info
 from .novelai import NovelAIClient, NovelAIError
 from .schemas import (
     AutostartInput,
+    CharacterOutfitInput,
     CharacterPresetInput,
     CharacterSetInput,
     DiscordSendInput,
@@ -149,6 +151,14 @@ class Services:
         self._anlas_cache_at = 0.0
         self._anlas_lock = asyncio.Lock()
         self._draft_sync_lock = asyncio.Lock()
+
+    @asynccontextmanager
+    async def draft_access(self):
+        # The journal may unlink a deleted preset on a sync worker thread. Hold its
+        # writer lock for the complete read/merge/write. No await inside the critical section.
+        async with self._draft_sync_lock:
+            with self.database._write_lock:
+                yield
 
     def clear_anlas_cache(self) -> None:
         self._anlas_cache = None
@@ -385,6 +395,10 @@ def create_app(
                     "max_characters": model.max_characters,
                     "supports_vibe_transfer": model.supports_vibe_transfer,
                     "supports_character_reference": model.supports_character_reference,
+                    "reference_strength_max": model.reference_strength_max,
+                    "reference_uses_fidelity": model.reference_uses_fidelity,
+                    "supports_outfit_reference": model.supports_outfit_reference,
+                    "supports_reference_inpaint": model.supports_reference_inpaint,
                 }
                 for model in MODELS.values()
             ],
@@ -404,13 +418,16 @@ def create_app(
             raise HTTPException(status_code=400, detail="PC 화면은 연결 승인이 필요하지 않습니다.")
         state.device_approval_rate_limiter.check(request)
         remote = request.client.host if request.client else ""
-        item = state.database.request_device_approval(
-            body.device_id,
-            body.display_name,
-            device_credential_hash(body.device_id, body.pairing_secret),
-            remote,
-            request.headers.get("user-agent", ""),
-        )
+        try:
+            item = state.database.request_device_approval(
+                body.device_id,
+                body.display_name,
+                device_credential_hash(body.device_id, body.pairing_secret),
+                remote,
+                request.headers.get("user-agent", ""),
+            )
+        except ValueError as exc:
+            raise HTTPException(409, "기기 ID가 이미 등록되어 있어요.") from exc
         return {
             "device_id": item["device_id"],
             "display_name": item["display_name"],
@@ -805,12 +822,30 @@ def create_app(
 
     @app.get("/api/generation-draft")
     async def get_generation_draft(state: Services = Depends(svc)):
-        return load_generation_draft(state).model_dump()
+        async with state.draft_access():
+            return load_generation_draft(state).model_dump()
 
     async def persist_generation_draft(
-        body: GenerationDraft, state: Services, client_id: str = "legacy-client"
+        body: GenerationDraft, state: Services, client_id: str = "legacy-client", base: GenerationDraft | None = None
     ) -> dict[str, Any]:
-        async with state._draft_sync_lock:
+        async with state.draft_access():
+            if base is not None:
+                from .native_draft import merge, validate_links
+                current = generation_draft_envelope(state)
+                merged, conflicts = merge(base.model_dump(), body.model_dump(), current["draft"])
+                with state.database.connect() as conn:
+                    unavailable = validate_links(conn, merged, current["draft"])
+                if conflicts or unavailable:
+                    return {**current, "conflicts": conflicts + unavailable, "merged": merged,
+                            "unavailable": unavailable}
+                if merged == current["draft"]:
+                    return current
+                body = GenerationDraft.model_validate(merged)
+            if "character_outfit_ids" not in body.model_fields_set:
+                # Clients from before outfits existed would otherwise wipe the saved picks.
+                body = body.model_copy(
+                    update={"character_outfit_ids": load_generation_draft(state).character_outfit_ids}
+                )
             if "nsfw_prompt" not in body.model_fields_set:
                 # Older clients (Android standalone) don't know this field; keep the saved text.
                 body = body.model_copy(
@@ -846,13 +881,15 @@ def create_app(
         structured_output=True,
     )
     async def mcp_get_prompt_context() -> dict[str, Any]:
-        async with services._draft_sync_lock:
+        async with services.draft_access():
             envelope = generation_draft_envelope(services)
         draft = envelope["draft"]
         selected = services.database.get_presets(draft["character_preset_ids"])
         model_spec = MODELS[draft["model"]]
-        characters = [
-            {
+        outfit_ids = draft.get("character_outfit_ids") or {}
+        characters = []
+        for index, preset in enumerate(selected):
+            item = {
                 "position": index + 1,
                 "id": preset["id"],
                 "name": preset["name"],
@@ -860,8 +897,11 @@ def create_app(
                 "prompt": preset["prompt"],
                 "negative_prompt": preset["negative_prompt"],
             }
-            for index, preset in enumerate(selected)
-        ]
+            outfit = next((o for o in preset.get("outfits", []) if o["id"] == outfit_ids.get(preset["id"])), None)
+            if outfit:
+                # The outfit is appended to this character's prompt at generation; don't re-describe clothes.
+                item["outfit"] = {"name": outfit["name"], "prompt": outfit["prompt"], "negative_prompt": outfit["negative_prompt"]}
+            characters.append(item)
         subject_counts = {
             subject: sum(1 for item in characters if item["subject_type"] == subject)
             for subject in ("girl", "boy", "other")
@@ -897,7 +937,7 @@ def create_app(
 
     @mcp_server.tool(
         name="apply_description_prompts",
-        title="NovelAI 묘사 P·N·NSFW 초안 적용",
+        title="NovelAI 묘사 P, N, NSFW 초안 적용",
         description=(
             "현재 공유 생성 초안의 묘사 포지티브와 네거티브를 교체하고, "
             "사용자가 명시한 경우에만 NSFW 상태도 함께 변경합니다. "
@@ -923,7 +963,7 @@ def create_app(
             raise ValueError("positive_description은 비워 둘 수 없습니다.")
         if len(positive) > 32_000 or len(negative) > 32_000:
             raise ValueError("프롬프트는 각각 32,000자를 넘을 수 없습니다.")
-        async with services._draft_sync_lock:
+        async with services.draft_access():
             current_revision = generation_draft_revision(services)
             if base_revision != current_revision:
                 return {
@@ -958,9 +998,9 @@ def create_app(
 
     @mcp_server.tool(
         name="apply_quality_prompts",
-        title="NovelAI 품질 P·N 초안 적용",
+        title="NovelAI 품질 P, N 초안 적용",
         description=(
-            "현재 공유 생성 초안의 품질 포지티브(작가 조합·화풍·품질 태그)와 품질 네거티브를 "
+            "현재 공유 생성 초안의 품질 포지티브(작가 조합, 화풍, 품질 태그)와 품질 네거티브를 "
             "교체합니다. 사용자가 품질 프롬프트 수정을 명시적으로 요청한 경우에만 호출하고, "
             "바꾸지 않을 쪽은 생략하세요. 저장된 품질 프리셋 자체는 바꾸지 않습니다. "
             "get_prompt_context에서 받은 revision을 base_revision으로 전달하세요."
@@ -990,7 +1030,7 @@ def create_app(
             updates["quality_negative_prompt"] = quality_negative_prompt.strip()
         if any(len(value) > 32_000 for value in updates.values()):
             raise ValueError("프롬프트는 각각 32,000자를 넘을 수 없습니다.")
-        async with services._draft_sync_lock:
+        async with services.draft_access():
             current_revision = generation_draft_revision(services)
             if base_revision != current_revision:
                 return {
@@ -1044,16 +1084,39 @@ def create_app(
         return result["draft"]
 
     @app.get("/api/generation-draft/sync")
-    async def sync_generation_draft(state: Services = Depends(svc)):
-        async with state._draft_sync_lock:
+    async def sync_generation_draft(state: Services = Depends(svc), server_id_hint: str | None = None):
+        if server_id_hint is not None and server_id_hint != server_id:
+            raise HTTPException(409, "연결한 보관함이 바뀌었어요. PC 보관함을 확인해 주세요.")
+        async with state.draft_access():
             return generation_draft_envelope(state)
+
+    @app.post("/api/native/scene/{revision}")
+    async def update_scene(revision:int, body:dict, state:Services=Depends(svc)):
+        async with state.draft_access():
+            current=generation_draft_envelope(state)
+            if current["revision"]!=revision:
+                raise HTTPException(409,"PC 초안이 변경되었습니다.")
+            draft=current["draft"]
+            for field in ("description_prompt","description_negative_prompt"):
+                value=body.get(field)
+                if not isinstance(value,str) or len(value)>32000:
+                    raise HTTPException(422,"묘사 입력값 확인")
+                draft[field]=value
+            state.database.set_app_settings({
+                "generation_draft":GenerationDraft.model_validate(draft).model_dump_json(),
+                "generation_draft_revision":str(revision+1),
+                "generation_draft_client_id":"native-mobile",
+            })
+            return {"revision":revision+1}
 
     @app.put("/api/generation-draft/sync")
     @app.post("/api/generation-draft/sync")
     async def save_generation_draft_sync(
         body: GenerationDraftSyncInput, state: Services = Depends(svc)
     ):
-        return await persist_generation_draft(body.draft, state, body.client_id)
+        if body.server is not None and body.server != server_id:
+            raise HTTPException(409, "연결한 보관함이 바뀌었어요. PC 보관함을 확인해 주세요.")
+        return await persist_generation_draft(body.draft, state, body.client_id, body.base)
 
     @app.post("/api/presets", status_code=201)
     async def create_preset(body: CharacterPresetInput, state: Services = Depends(svc)):
@@ -1072,9 +1135,34 @@ def create_app(
             raise HTTPException(status_code=404, detail="인물 프리셋을 찾을 수 없습니다.")
         return result
 
+    @app.post("/api/presets/{preset_id}/outfits", status_code=201)
+    async def create_outfit(preset_id: str, body: CharacterOutfitInput, state: Services = Depends(svc)):
+        try:
+            outfit = state.database.create_outfit(preset_id, body.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not outfit:
+            raise HTTPException(status_code=404, detail="인물 프리셋을 찾을 수 없습니다.")
+        return outfit
+
+    @app.put("/api/outfits/{outfit_id}")
+    async def update_outfit(outfit_id: str, body: CharacterOutfitInput, state: Services = Depends(svc)):
+        try:
+            outfit = state.database.update_outfit(outfit_id, body.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not outfit:
+            raise HTTPException(status_code=404, detail="의상을 찾을 수 없습니다.")
+        return outfit
+
+    @app.delete("/api/outfits/{outfit_id}", status_code=204)
+    async def delete_outfit(outfit_id: str, state: Services = Depends(svc)):
+        if not desktop_delete(state, "outfit", outfit_id):
+            raise HTTPException(status_code=404, detail="의상을 찾을 수 없습니다.")
+
     @app.delete("/api/presets/{preset_id}", status_code=204)
     async def delete_preset(preset_id: str, state: Services = Depends(svc)):
-        if not state.database.delete_preset(preset_id):
+        if not desktop_delete(state, "person", preset_id):
             raise HTTPException(status_code=404, detail="인물 프리셋을 찾을 수 없습니다.")
 
     @app.post("/api/character-sets", status_code=201)
@@ -1102,7 +1190,7 @@ def create_app(
 
     @app.delete("/api/character-sets/{set_id}", status_code=204)
     async def delete_character_set(set_id: str, state: Services = Depends(svc)):
-        if not state.database.delete_character_set(set_id):
+        if not desktop_delete(state, "set", set_id):
             raise HTTPException(status_code=404, detail="인물 세트를 찾을 수 없습니다.")
 
     @app.post("/api/quality-presets", status_code=201)
@@ -1136,7 +1224,7 @@ def create_app(
     async def delete_quality_prompt_preset(
         preset_id: str, state: Services = Depends(svc)
     ):
-        if not state.database.delete_quality_prompt_preset(preset_id):
+        if not desktop_delete(state, "style", preset_id):
             raise HTTPException(
                 status_code=404, detail="품질 프롬프트 프리셋을 찾을 수 없습니다."
             )
@@ -1174,11 +1262,15 @@ def create_app(
 
     @app.delete("/api/uploads/{upload_id}", status_code=204)
     async def delete_upload(upload_id: str, state: Services = Depends(svc)):
-        item = state.database.get_upload(upload_id)
-        if not item:
-            raise HTTPException(status_code=404, detail="업로드 원본을 찾을 수 없습니다.")
-        state.storage.delete_paths(item["file_path"], item.get("thumbnail_path"))
-        state.database.delete_upload_record(upload_id)
+        with state.database._write_lock:
+            item = state.database.get_upload(upload_id)
+            if not item:
+                raise HTTPException(status_code=404, detail="업로드 원본을 찾을 수 없습니다.")
+            with state.database.connect() as connection:
+                if upload_id in active_asset_ids(connection):
+                    raise HTTPException(409, "작업에서 사용하는 원본이나 레퍼런스예요.")
+            state.storage.delete_paths(item["file_path"], item.get("thumbnail_path"))
+            state.database.delete_upload_record(upload_id)
 
     @app.post("/api/masks", status_code=201)
     async def upload_mask(
@@ -1218,8 +1310,31 @@ def create_app(
         await state.jobs.enqueue(job["id"])
         return job
 
+    def character_snapshot(preset: dict[str, Any], outfit_id: str | None) -> dict[str, Any]:
+        """Freeze the character for the job; a picked outfit is appended to its prompts."""
+        snapshot = {
+            "preset_id": preset["id"],
+            "name": preset["name"],
+            "tag_id": preset["tag_id"],
+            "tag_name": preset["tag_name"],
+            "subject_type": preset["subject_type"],
+            "prompt": preset["prompt"],
+            "negative_prompt": preset["negative_prompt"],
+            "sort_order": preset["sort_order"],
+        }
+        outfit = next((item for item in preset.get("outfits", []) if item["id"] == outfit_id), None)
+        if outfit:
+            snapshot["prompt"] = ", ".join(part for part in (preset["prompt"].rstrip(", "), outfit["prompt"]) if part)
+            if outfit["negative_prompt"]:
+                snapshot["negative_prompt"] = ", ".join(
+                    part for part in (preset["negative_prompt"].rstrip(", "), outfit["negative_prompt"]) if part
+                )
+            snapshot["outfit"] = {"id": outfit["id"], "name": outfit["name"]}
+        return snapshot
+
     def submit_generation_job(
-        state: Services, body: GenerationRequest, hidden_from_gallery: bool = False
+        state: Services, body: GenerationRequest, hidden_from_gallery: bool = False,
+        *, receipt: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         """Snapshot characters and queue the job; the caller enqueues it."""
         state.storage.ensure_available()
@@ -1227,24 +1342,32 @@ def create_app(
         if len(presets) != len(body.character_preset_ids):
             raise LookupError("선택한 인물 프리셋 중 일부가 없습니다.")
         payload = body.model_dump()
+        preset = (
+            state.database.get_quality_prompt_preset(body.quality_preset_id)
+            if body.quality_preset_id
+            else None
+        )
+        payload.pop("quality_preset_id", None)
+        if preset:
+            payload["quality_preset"] = {
+                "id": preset["id"],
+                "name": preset["name"],
+                # The draft can drift from the preset after it was picked.
+                "modified": body.quality_prompt != preset["prompt"]
+                or bool(preset["negative_prompt"] and body.quality_negative_prompt != preset["negative_prompt"]),
+            }
         if hidden_from_gallery:
             payload["hidden_from_gallery"] = True
         if payload["parameters"]["seed"] is None:
             payload["random_seed_each_request"] = True
             payload["parameters"]["seed"] = secrets.randbits(32)
+        payload.pop("character_outfit_ids", None)
         payload["character_snapshot"] = [
-            {
-                "preset_id": preset["id"],
-                "name": preset["name"],
-                "tag_id": preset["tag_id"],
-                "tag_name": preset["tag_name"],
-                "subject_type": preset["subject_type"],
-                "prompt": preset["prompt"],
-                "negative_prompt": preset["negative_prompt"],
-                "sort_order": preset["sort_order"],
-            }
+            character_snapshot(preset, body.character_outfit_ids.get(preset["id"]))
             for preset in presets
         ]
+        if receipt is not None:
+            return state.database.create_job(payload, correlation_id(), receipt=receipt)
         return state.database.create_job(payload, correlation_id())
 
     @app.get("/api/jobs")
@@ -1298,20 +1421,21 @@ def create_app(
 
     @app.patch("/api/images/{image_id}/favorite")
     async def set_favorite(image_id: str, body: FavoriteInput, state: Services = Depends(svc)):
-        image = state.database.get_image(image_id)
-        if not image:
-            raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.")
-        currently_favorite = image["favorite_at"] is not None
-        if currently_favorite == body.favorite:
-            return _public_image(image)
-        new_file, new_thumb = state.storage.move_favorite(image, body.favorite)
-        try:
-            result = state.database.set_favorite_paths(image_id, body.favorite, new_file, new_thumb)
-        except Exception:
-            rollback = {**image, "file_path": new_file, "thumbnail_path": new_thumb}
-            state.storage.move_favorite(rollback, not body.favorite)
-            raise
-        return _public_image(result) if result else None
+        with state.database._write_lock:
+            image = state.database.get_image(image_id)
+            if not image:
+                raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.")
+            currently_favorite = image["favorite_at"] is not None
+            if currently_favorite == body.favorite:
+                return _public_image(image)
+            new_file, new_thumb = state.storage.move_favorite(image, body.favorite)
+            try:
+                result = state.database.set_favorite_paths(image_id, body.favorite, new_file, new_thumb)
+            except Exception:
+                rollback = {**image, "file_path": new_file, "thumbnail_path": new_thumb}
+                state.storage.move_favorite(rollback, not body.favorite)
+                raise
+            return _public_image(result) if result else None
 
     @app.post("/api/images/{image_id}/discord")
     async def send_image_to_discord(
@@ -1365,8 +1489,8 @@ def create_app(
         image = state.database.get_image(image_id)
         if not image:
             raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.")
-        state.storage.delete_paths(image["file_path"], image.get("thumbnail_path"))
-        state.database.delete_image_record(image_id)
+        if not desktop_delete(state, "image", image_id):
+            raise HTTPException(status_code=404,detail="이미지를 찾을 수 없습니다.")
 
     def _resolve_asset(asset_id: str, state: Services) -> dict[str, Any]:
         image = state.database.get_image(asset_id)
@@ -1378,12 +1502,13 @@ def create_app(
         raise HTTPException(status_code=404, detail="이미지를 찾을 수 없습니다.")
 
     @app.get("/api/assets/{asset_id}/content")
-    async def asset_content(asset_id: str, state: Services = Depends(svc)):
+    async def asset_content(asset_id: str, integrity: bool = False, state: Services = Depends(svc)):
         item = _resolve_asset(asset_id, state)
         path = state.storage.absolute(item["file_path"])
         if not path.exists():
             raise HTTPException(status_code=410, detail="이미지 파일이 없습니다.")
-        return FileResponse(path, media_type=item["mime_type"])
+        headers=await asyncio.to_thread(integrity_headers,path) if integrity else None
+        return FileResponse(path, media_type=item["mime_type"],headers=headers)
 
     @app.get("/api/assets/{asset_id}/thumbnail")
     async def asset_thumbnail(asset_id: str, state: Services = Depends(svc)):
@@ -1398,6 +1523,7 @@ def create_app(
     def download_image(
         image_id: str,
         metadata: Literal["preserve", "remove"] = "preserve",
+        integrity: bool = False,
         state: Services = Depends(svc),
     ):
         item = state.database.get_image(image_id)
@@ -1415,7 +1541,10 @@ def create_app(
                 "Content-Disposition": f'attachment; filename="novelai-{image_id}-no-metadata.png"',
                 "Cache-Control": "private, no-store",
             })
-        return FileResponse(path, media_type=item["mime_type"], filename=f"novelai-{image_id}{path.suffix}", headers={"Cache-Control": "private, no-store"})
+        headers = {"Cache-Control": "private, no-store"}
+        if integrity:
+            headers.update(integrity_headers(path))
+        return FileResponse(path, media_type=item["mime_type"], filename=f"novelai-{image_id}{path.suffix}", headers=headers)
 
     @app.post("/api/images/{image_id}/clipboard", dependencies=[Depends(require_local_machine)])
     def copy_image_to_clipboard(
@@ -1487,6 +1616,12 @@ def create_app(
         name="novelai-mcp",
     )
 
+    from .native_sync import install
+    from .native_journal import desktop_delete
+    from .native_jobs import install as install_desktop_jobs
+    server_id = install(app, services, generation_draft_envelope)
+    install_desktop_jobs(app, services, server_id, submit_generation_job)
+    install_native_inputs(app, services, server_id)
     frontend_dist = resource_path("frontend/dist")
     if frontend_dist.exists():
         app.mount("/", FrontendStaticFiles(directory=frontend_dist, html=True), name="frontend")
@@ -1499,3 +1634,4 @@ def create_app(
             }
 
     return app
+

@@ -66,6 +66,7 @@
 .stats-view .stats-bar-track { display: block; height: 10px; border-radius: var(--r-full); background: var(--bg-neutral-weak); overflow: hidden; }
 .stats-view .stats-bar-fill { display: block; height: 100%; border-radius: var(--r-full); background: var(--bg-brand-solid); transition: width var(--duration-base) var(--ease-standard); }
 .stats-view .stats-bar-count { text-align: right; font-size: var(--t3); font-weight: var(--w-bold); font-variant-numeric: tabular-nums; }
+.stats-view .stats-bar-count.zero { font-weight: var(--w-regular); color: var(--fg-disabled); }
 
 @media (max-width: 767px) {
   .stats-view .stats-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--x2); }
@@ -124,3 +125,13 @@
   .jobs-panel .jobs-card { width: calc(100vw - var(--x6)); max-height: min(55dvh, 480px); }
   .jobs-panel .jobs-pill { height: 44px; }
 }
+.outfits-section { display: grid; gap: var(--x3); margin-top: var(--x6); }
+.outfits-header { display: flex; align-items: center; justify-content: space-between; gap: var(--x3); }
+.outfits-header h3 { font-size: var(--t5); }
+.outfit-card { display: grid; gap: var(--x2); padding: var(--x3) var(--x4); border-radius: var(--r3); background: var(--bg-neutral-weak); }
+.outfit-card input, .outfit-card textarea { width: 100%; }
+.outfit-card textarea { field-sizing: content; max-height: 360px; }
+.outfit-card .field-label { font-size: var(--t2); color: var(--fg-neutral-muted); }
+.outfit-card-actions { display: flex; justify-content: flex-end; gap: var(--x2); }
+.outfit-card-actions .outfit-delete { margin-right: auto; color: var(--fg-critical); }
+.outfit-card-actions .outfit-delete:hover:not(:disabled) { color: var(--fg-critical); background: var(--bg-critical-weak); }

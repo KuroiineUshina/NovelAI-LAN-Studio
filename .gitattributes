@@ -7,3 +7,6 @@ android/gradlew text eol=lf
 *.ico binary
 *.woff2 binary
 *.jar binary
+
+native/gradlew text eol=lf
+*.ttf binary

@@ -139,7 +139,7 @@ export function InfoView({ qualityPresets, reloadQualityPresets, notify }: InfoV
       >
         {busy ? <span className="spinner" aria-hidden="true" /> : loaded ? <Upload aria-hidden="true" /> : <ScanText aria-hidden="true" />}
         <strong>{loaded ? "다른 이미지" : "이미지 선택"}</strong>
-        <small>끌어 놓기 · 붙여 넣기</small>
+        <small>끌어 놓거나 붙여 넣기</small>
         <input
           type="file"
           accept="image/png,image/jpeg,image/webp"
@@ -156,7 +156,7 @@ export function InfoView({ qualityPresets, reloadQualityPresets, notify }: InfoV
           <figure className="info-preview">
             <img src={loaded.previewUrl} alt={loaded.name} />
             <figcaption className="caption">
-              {loaded.info.image.width} × {loaded.info.image.height}{loaded.info.image.format ? ` · ${loaded.info.image.format}` : ""}
+              {loaded.info.image.width} × {loaded.info.image.height}{loaded.info.image.format ? `, ${loaded.info.image.format}` : ""}
             </figcaption>
           </figure>
           <ImageInfoCard

@@ -20,8 +20,8 @@ def test_collapsed_gallery_keeps_icon_actions_and_two_downloads() -> None:
     assert 'aria-label="Discord 웹훅으로 전송"' in summary
     assert '<ImageDownloads url={detail.download_url} compact />' in summary
     downloads = (PROJECT_ROOT / "frontend/src/components/ImageDownloads.tsx").read_text(encoding="utf-8")
-    assert 'aria-label="EXIF·생성정보 보존 다운로드"' in downloads
-    assert 'aria-label="EXIF·생성정보 제거 다운로드"' in downloads
+    assert 'aria-label="EXIF와 생성정보 보존 다운로드"' in downloads
+    assert 'aria-label="EXIF와 생성정보 제거 다운로드"' in downloads
     assert 'imageDownloadUrl(url, "preserve")' in downloads
     assert 'imageDownloadUrl(url, "remove")' in downloads
     assert not re.search(r">\s*Discord 전송\s*<", summary)

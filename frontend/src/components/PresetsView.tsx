@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, Plus, Trash2, UserPlus, X } from "lucide-react";
 import { api, errorMessage } from "../api";
-import type { CharacterPreset } from "../types";
+import type { CharacterOutfit, CharacterPreset } from "../types";
 import "../library.css";
 
 type PresetDraft = Pick<CharacterPreset, "name" | "tag_name" | "subject_type" | "prompt" | "negative_prompt" | "sort_order">;
@@ -27,6 +27,79 @@ const subjectLabel = (value: PresetDraft["subject_type"]) => SUBJECTS.find((item
 
 const isDesktop = () => typeof window !== "undefined" && window.matchMedia("(min-width: 768px)").matches;
 
+interface OutfitCardProps {
+  presetId: string;
+  outfit?: CharacterOutfit;
+  sortOrder: number;
+  onDone: (message: string) => Promise<void>;
+  onCancel?: () => void;
+}
+
+function OutfitCard({ presetId, outfit, sortOrder, onDone, onCancel }: OutfitCardProps) {
+  const [name, setName] = useState(outfit?.name ?? "");
+  const [prompt, setPrompt] = useState(outfit?.prompt ?? "");
+  const [negative, setNegative] = useState(outfit?.negative_prompt ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const dirty = !outfit || name !== outfit.name || prompt !== outfit.prompt || negative !== outfit.negative_prompt;
+
+  const save = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await api<CharacterOutfit>(outfit ? `/api/outfits/${outfit.id}` : `/api/presets/${presetId}/outfits`, {
+        method: outfit ? "PUT" : "POST",
+        body: JSON.stringify({ name, prompt, negative_prompt: negative, sort_order: outfit?.sort_order ?? sortOrder }),
+      });
+      await onDone(outfit ? "의상을 수정했어요" : "의상을 추가했어요");
+    } catch (saveError) {
+      setError(errorMessage(saveError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!outfit || !window.confirm(`의상 ‘${outfit.name}’을(를) 삭제할까요?`)) return;
+    setBusy(true);
+    try {
+      await api(`/api/outfits/${outfit.id}`, { method: "DELETE" });
+      await onDone("의상을 삭제했어요");
+    } catch (removeError) {
+      setError(errorMessage(removeError));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="outfit-card">
+      <label className="field">
+        <span className="field-label">이름</span>
+        <input aria-label="의상 이름" required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} placeholder="의상 이름" />
+      </label>
+      <label className="field">
+        <span className="field-label">프롬프트</span>
+        <textarea aria-label="의상 프롬프트" rows={3} maxLength={PROMPT_LIMIT} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="school uniform, red ribbon, pleated skirt" />
+      </label>
+      <label className="field">
+        <span className="field-label">네거티브</span>
+        <textarea aria-label="의상 네거티브" rows={2} maxLength={PROMPT_LIMIT} value={negative} onChange={(event) => setNegative(event.target.value)} placeholder="제외할 요소" />
+      </label>
+      {error ? <p className="error-message" role="alert">{error}</p> : null}
+      <div className="outfit-card-actions">
+        {outfit ? (
+          <button type="button" className="button ghost small outfit-delete" disabled={busy} onClick={() => void remove()}><Trash2 aria-hidden="true" strokeWidth={1.8} />삭제</button>
+        ) : (
+          <button type="button" className="button ghost small" onClick={onCancel}>취소</button>
+        )}
+        <button type="button" className="button secondary small" disabled={busy || !dirty || !name.trim() || !prompt.trim()} onClick={() => void save()}>
+          {busy ? "저장 중…" : "저장"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 interface Props {
   presets: CharacterPreset[];
   reload: () => Promise<void>;
@@ -39,6 +112,7 @@ export function PresetsView({ presets, reload, notify }: Props) {
   const [formOpen, setFormOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [addingOutfit, setAddingOutfit] = useState(false);
   const autoSelected = useRef(false);
 
   const openNew = () => {
@@ -49,6 +123,7 @@ export function PresetsView({ presets, reload, notify }: Props) {
   };
 
   const openEdit = (preset: CharacterPreset) => {
+    setAddingOutfit(false);
     setEditingId(preset.id);
     setDraft({
       name: preset.name,
@@ -116,6 +191,11 @@ export function PresetsView({ presets, reload, notify }: Props) {
   };
 
   const editingPreset = editingId ? presets.find((preset) => preset.id === editingId) ?? null : null;
+  const outfitsDone = async (message: string) => {
+    await reload();
+    setAddingOutfit(false);
+    notify(message);
+  };
 
   return (
     <div className="page presets-view" data-editor-open={formOpen ? "true" : "false"}>
@@ -226,11 +306,33 @@ export function PresetsView({ presets, reload, notify }: Props) {
                   <button type="submit" className="button primary" disabled={saving}>{saving ? "저장 중…" : "저장"}</button>
                 </div>
               </form>
-            ) : (
+            ) : null}
+            {formOpen && editingPreset ? (
+              <section className="outfits-section" aria-label="의상">
+                <div className="outfits-header">
+                  <h3>의상 <span className="counter">{editingPreset.outfits?.length ?? 0}</span></h3>
+                  <button type="button" className="button ghost small" onClick={() => setAddingOutfit(true)} disabled={addingOutfit}>
+                    <Plus aria-hidden="true" strokeWidth={2} />추가
+                  </button>
+                </div>
+                {(editingPreset.outfits ?? []).map((outfit) => (
+                  <OutfitCard key={`${outfit.id}-${outfit.updated_at}`} presetId={editingPreset.id} outfit={outfit} sortOrder={outfit.sort_order} onDone={outfitsDone} />
+                ))}
+                {addingOutfit ? (
+                  <OutfitCard
+                    presetId={editingPreset.id}
+                    sortOrder={(editingPreset.outfits?.length ?? 0) * 10}
+                    onDone={outfitsDone}
+                    onCancel={() => setAddingOutfit(false)}
+                  />
+                ) : null}
+              </section>
+            ) : null}
+            {!formOpen ? (
               <div className="empty-state presets-editor-empty">
                 <strong>인물을 선택해 주세요</strong>
               </div>
-            )}
+            ) : null}
           </section>
         </div>
       ) : (

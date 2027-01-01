@@ -1,0 +1,26 @@
+<manifest xmlns:tools="http://schemas.android.com/tools" xmlns:android="http://schemas.android.com/apk/res/android">
+<uses-permission android:name="android.permission.INTERNET"/>
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+<application android:name=".StudioApplication" android:icon="@drawable/studio" android:label="${studioTitle}" android:usesCleartextTraffic="true" android:allowBackup="false" android:dataExtractionRules="@xml/extraction_rules" android:fullBackupContent="false" android:theme="@android:style/Theme.Material.NoActionBar">
+<provider android:name="androidx.startup.InitializationProvider" android:authorities="${applicationId}.androidx-startup"
+    android:exported="false" tools:node="merge">
+    <meta-data android:name="androidx.work.WorkManagerInitializer" tools:node="remove"/>
+</provider>
+<service android:name="androidx.work.impl.foreground.SystemForegroundService"
+    android:foregroundServiceType="dataSync" tools:node="merge"/>
+<provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files"
+    android:exported="false" android:grantUriPermissions="true">
+    <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/share_paths"/>
+</provider>
+<activity android:name=".MainActivity" android:launchMode="singleTop" android:exported="true" android:windowSoftInputMode="adjustResize">
+<intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+<intent-filter>
+    <action android:name="android.intent.action.SEND"/>
+    <category android:name="android.intent.category.DEFAULT"/>
+    <data android:mimeType="image/*"/>
+</intent-filter>
+</activity></application></manifest>
+

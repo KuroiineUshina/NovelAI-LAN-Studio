@@ -67,7 +67,7 @@ export function StatsView({ refreshSignal }: Props) {
                     <span className="stats-bar-track" aria-hidden="true">
                       <span className="stats-bar-fill" style={{ width: `${Math.max(item.count ? 2 : 0, (item.count / max) * 100)}%` }} />
                     </span>
-                    <span className="stats-bar-count">{item.count.toLocaleString()}</span>
+                    <span className={item.count ? "stats-bar-count" : "stats-bar-count zero"}>{item.count.toLocaleString()}</span>
                   </li>
                 );
               })}

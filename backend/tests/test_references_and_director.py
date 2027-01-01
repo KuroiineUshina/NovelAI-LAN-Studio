@@ -16,7 +16,13 @@ from pydantic import ValidationError
 from backend.app.config import AppPaths
 from backend.app.database import Database
 from backend.app.jobs import JobManager
-from backend.app.novelai import NovelAIClient, letterbox_reference
+from backend.app.novelai import (
+    V5_REFERENCE_BUCKETS,
+    NovelAIClient,
+    choose_v5_bucket,
+    letterbox_reference,
+    prepare_character_reference,
+)
 from backend.app.schemas import GenerationRequest
 from backend.app.storage import ImageStorage
 from backend.tests.test_novelai import request_data
@@ -91,16 +97,103 @@ def test_references_are_limited_to_supported_models_and_not_combined():
     GenerationRequest(**base_request(character_references=[{"asset_id": "a"}]))
     with pytest.raises(ValidationError, match="바이브"):
         GenerationRequest(**base_request(model="nai-diffusion-5-full", vibe_references=[{"asset_id": "a"}]))
-    with pytest.raises(ValidationError, match="캐릭터 레퍼런스"):
-        GenerationRequest(
-            **base_request(model="nai-diffusion-5-full", character_references=[{"asset_id": "a"}])
-        )
     with pytest.raises(ValidationError, match="함께"):
         GenerationRequest(
             **base_request(
                 vibe_references=[{"asset_id": "a"}], character_references=[{"asset_id": "b"}]
             )
         )
+
+
+def test_v5_precise_reference_rules():
+    for model in ("nai-diffusion-5-full", "nai-diffusion-5-curated"):
+        GenerationRequest(
+            **base_request(
+                model=model,
+                character_references=[
+                    {"asset_id": "a", "strength": 5.0},
+                    {"asset_id": "b", "kind": "costume", "strength": 2.5},
+                ],
+            )
+        )
+    with pytest.raises(ValidationError, match="1까지"):
+        GenerationRequest(**base_request(character_references=[{"asset_id": "a", "strength": 1.5}]))
+    with pytest.raises(ValidationError):
+        GenerationRequest(
+            **base_request(model="nai-diffusion-5-full", character_references=[{"asset_id": "a", "strength": 5.5}])
+        )
+    with pytest.raises(ValidationError, match="의상"):
+        GenerationRequest(**base_request(character_references=[{"asset_id": "a", "kind": "costume"}]))
+    inpaint = {"mode": "inpaint", "source_asset_id": "src", "mask_asset_id": "mask"}
+    GenerationRequest(**base_request(**inpaint, character_references=[{"asset_id": "a"}]))
+    with pytest.raises(ValidationError, match="인페인트"):
+        GenerationRequest(
+            **base_request(**inpaint, model="nai-diffusion-5-full", character_references=[{"asset_id": "a"}])
+        )
+
+
+def test_v5_reference_payload_has_no_fidelity():
+    data = {**request_data(), "model": "nai-diffusion-5-full"}
+    payload = NovelAIClient.build_generation_payload(
+        data,
+        None,
+        None,
+        character_references=[
+            {"image": b"ref", "kind": "costume", "strength": 3.0, "fidelity": 0.4},
+            {"image": b"ref2", "kind": "character&style", "strength": 1.0, "fidelity": 1.0},
+        ],
+    )
+    params = payload["parameters"]
+    assert payload["model"] == "nai-diffusion-5-full"
+    assert [item["caption"]["base_caption"] for item in params["director_reference_descriptions"]] == [
+        "costume",
+        "character&style",
+    ]
+    assert params["director_reference_strength_values"] == [3.0, 1.0]
+    assert params["director_reference_secondary_strength_values"] == [0.0, 0.0]
+    assert params["director_reference_information_extracted"] == [1, 1]
+
+
+def test_v5_bucket_table_matches_the_97_accepted_sizes():
+    buckets = V5_REFERENCE_BUCKETS
+    assert len(buckets) == len(set(buckets)) == 97
+    assert buckets[0] == (256, 4096) and buckets[-1] == (4096, 256)
+    assert buckets[48] == (1024, 1024)
+    for size in [(832, 1216), (960, 1088), (768, 1344), (704, 1472), (640, 1536), (1344, 768), (1472, 704)]:
+        assert size in buckets
+    assert all(width % 64 == 0 and height % 64 == 0 for width, height in buckets)
+
+
+@pytest.mark.parametrize(
+    ("size", "bucket"),
+    [((832, 1216), (832, 1216)), ((1000, 1000), (1024, 1024)), ((1920, 1080), (1344, 768)), ((600, 2000), (576, 1792))],
+)
+def test_v5_reference_is_cropped_to_the_nearest_bucket(size, bucket):
+    assert choose_v5_bucket(*size) == bucket
+    with Image.open(io.BytesIO(prepare_character_reference(png(*size), "nai-diffusion-5-full"))) as result:
+        assert result.size == bucket
+        # Cover-crop: no black padding at the edges.
+        assert result.getpixel((0, 0)) == (200, 80, 120)
+
+
+def test_v5_reference_keeps_alpha_and_clears_the_stealth_marker():
+    width, height = 832, 1216
+    image = Image.new("RGBA", (width, height), (10, 20, 30, 255))
+    alpha = image.getchannel("A")
+    bits = "".join(f"{byte:08b}" for byte in b"stealth_pngcomp")
+    for index, bit in enumerate(bits):
+        # The marker lives in the alpha LSBs: 255 carries a 1 bit, 254 a 0 bit.
+        alpha.putpixel((index // height, index % height), 255 if bit == "1" else 254)
+    image.putalpha(alpha)
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    with Image.open(io.BytesIO(prepare_character_reference(output.getvalue(), "nai-diffusion-5-full"))) as result:
+        assert result.mode == "RGBA"
+        assert result.size == (width, height)
+        assert result.getchannel("A").getextrema() == (255, 255)
+    with Image.open(io.BytesIO(prepare_character_reference(output.getvalue(), "nai-diffusion-4-5-full"))) as result:
+        assert result.mode == "RGB"
+        assert result.size == (1024, 1536)
 
 
 def test_director_needs_a_source_and_tool_but_no_prompt():

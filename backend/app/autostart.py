@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import subprocess
+import sqlite3
+import uuid
 import sys
 from pathlib import Path
 from typing import Protocol
@@ -86,19 +88,21 @@ class WindowsAutostart:
         platform: str | None = None,
         frozen: bool | None = None,
         store: RunValueStore | None = None,
+        source_command: str | None = None,
     ):
         self.executable = (executable or Path(sys.executable)).resolve()
         self.platform = platform or sys.platform
         self.frozen = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
         self.store = store
+        self.source_command = source_command
 
     @property
     def supported(self) -> bool:
-        return self.platform == "win32" and self.frozen
+        return self.platform == "win32" and (self.frozen or bool(self.source_command))
 
     @property
     def expected_command(self) -> str:
-        return build_autostart_command(self.executable)
+        return self.source_command or build_autostart_command(self.executable)
 
     def _store(self) -> RunValueStore:
         return self.store or WindowsRunValueStore()
@@ -110,7 +114,7 @@ class WindowsAutostart:
                 "enabled": False,
                 "registered": False,
                 "matches_current": False,
-                "message": "Windows 패키지 실행본에서만 사용할 수 있습니다.",
+                "message": "Windows 기존 자료용 PC 서버에서 사용할 수 있어요.",
             }
         registered_command = self._store().read(RUN_VALUE_NAME)
         registered = registered_command is not None
@@ -131,7 +135,7 @@ class WindowsAutostart:
 
     def set_enabled(self, enabled: bool) -> dict[str, object]:
         if not self.supported:
-            raise AutostartError("Windows 패키지 실행본에서만 자동 시작을 설정할 수 있습니다.")
+            raise AutostartError("Windows 기존 자료용 PC 서버에서 자동 시작을 설정할 수 있어요.")
         store = self._store()
         if enabled:
             store.write(RUN_VALUE_NAME, self.expected_command)
@@ -140,9 +144,49 @@ class WindowsAutostart:
         return self.status()
 
 
+# Only the explicitly selected existing-library launcher can opt into this path.
+_source_launcher: tuple[Path, Path] | None = None
+
+
+def configure_source_launcher(script: Path | None = None, root: Path | None = None) -> None:
+    global _source_launcher
+    _source_launcher = (script.resolve(), root.resolve()) if script and root else None
+
+
+def source_identity(root: Path) -> str | None:
+    database = root / "data" / "app.db"
+    if not database.is_file():
+        return None
+    from contextlib import closing
+    try:
+        with closing(sqlite3.connect(database.resolve().as_uri()+"?mode=ro", uri=True)) as c:
+            row = c.execute("SELECT server FROM native_identity WHERE slot=1").fetchone()
+            return str(uuid.UUID(row[0])) if row else None
+    except (sqlite3.Error, ValueError, TypeError):
+        return None
+
+
+def source_command(script: Path, root: Path, pythonw: Path) -> str | None:
+    identity = source_identity(root)
+    if not identity or not script.is_file() or not pythonw.is_file():
+        return None
+    return subprocess.list2cmdline([
+        str(pythonw.resolve()), str(script.resolve()), "--native-login", identity,
+        "--library", str(root.resolve()),
+    ])
+
+
+def application_autostart() -> WindowsAutostart:
+    if _source_launcher and sys.platform == "win32" and not getattr(sys, "frozen", False):
+        script, root = _source_launcher
+        command = source_command(script, root, Path(sys.executable).with_name("pythonw.exe"))
+        return WindowsAutostart(source_command=command)
+    return WindowsAutostart()
+
+
 def get_autostart_status() -> dict[str, object]:
-    return WindowsAutostart().status()
+    return application_autostart().status()
 
 
 def set_autostart_enabled(enabled: bool) -> dict[str, object]:
-    return WindowsAutostart().set_enabled(enabled)
+    return application_autostart().set_enabled(enabled)

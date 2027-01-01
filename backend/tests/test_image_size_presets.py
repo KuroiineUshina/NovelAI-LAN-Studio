@@ -58,9 +58,9 @@ def test_device_screen_presets_use_nearest_64_aligned_novelai_sizes() -> None:
 
     assert 'description: "Galaxy Z Fold7 외부 디스플레이"' in source
     assert 'label: "Fold7 외부", ratio: "9:21", width: 768, height: 1792' in source
-    assert 'description: "Galaxy Z Fold7 내부 · 원본 82:91 근사"' in source
+    assert 'description: "Galaxy Z Fold7 내부, 원본 82:91 근사"' in source
     assert 'label: "Fold7 내부", ratio: "9:10 (≈82:91)", width: 1152, height: 1280' in source
-    assert 'description: "iPad Air 4 · 원본 41:59 근사"' in source
+    assert 'description: "iPad Air 4, 원본 41:59 근사"' in source
     assert 'label: "iPad Air 4", ratio: "16:23 (≈41:59)", width: 1024, height: 1472' in source
     assert 'step="64"' in source
 

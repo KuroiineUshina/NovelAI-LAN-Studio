@@ -113,12 +113,12 @@ export function JobsPanel({ refreshSignal, onGalleryChanged }: Props) {
             {visible.map((job) => {
               const progress = sequenceProgress(job);
               const live = job.status === "running" || job.status === "queued";
-              const errorText = job.error_message ? `${job.error_message} · ID ${job.correlation_id}` : "";
+              const errorText = job.error_message ? `${job.error_message} (ID ${job.correlation_id})` : "";
               return (
                 <li className={`jobs-item ${job.status}`} key={job.id}>
                   <div className="jobs-item-main">
                     <span className={`badge ${STATUS_TONE[job.status]}`}>{STATUS[job.status]}</span>
-                    <span className="jobs-item-meta">{job.request.mode} · {new Date(job.created_at).toLocaleTimeString()}</span>
+                    <span className="jobs-item-meta">{job.request.mode}, {new Date(job.created_at).toLocaleTimeString()}</span>
                     {job.status === "queued" || (job.status === "running" && progress.total > 1) ? (
                       <button
                         type="button"
@@ -136,9 +136,9 @@ export function JobsPanel({ refreshSignal, onGalleryChanged }: Props) {
                         <span className="jobs-progress-fill" style={{ width: `${(progress.completed / progress.total) * 100}%` }} />
                       </span>
                       <span className="jobs-progress-text">
-                        {progress.completed}/{progress.total}회 · {job.output_count}장
-                        {live ? ` · 남은 ${progress.remaining}회` : ""}
-                        {job.status === "running" && job.cancel_requested ? " · 이번 요청 후 중단" : ""}
+                        {progress.completed}/{progress.total}회, {job.output_count}장
+                        {live ? `, 남은 ${progress.remaining}회` : ""}
+                        {job.status === "running" && job.cancel_requested ? ", 이번 요청 후 중단" : ""}
                       </span>
                     </div>
                   ) : null}

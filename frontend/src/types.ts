@@ -1,7 +1,7 @@
 export type Tab = "generate" | "gallery" | "presets" | "info" | "stats" | "settings";
 export type GenerationMode = "txt2img" | "img2img" | "inpaint" | "upscale" | "director";
 export type DirectorTool = "bg-removal" | "lineart" | "sketch" | "colorize" | "emotion" | "declutter" | "declutter-keep-bubbles";
-export type ReferenceKind = "character" | "style" | "character&style";
+export type ReferenceKind = "character" | "style" | "character&style" | "costume";
 
 export interface VibeReference {
   asset_id: string;
@@ -31,6 +31,10 @@ export interface ModelSpec {
   max_characters: number;
   supports_vibe_transfer?: boolean;
   supports_character_reference?: boolean;
+  reference_strength_max?: number;
+  reference_uses_fidelity?: boolean;
+  supports_outfit_reference?: boolean;
+  supports_reference_inpaint?: boolean;
 }
 
 export interface AppStatus {
@@ -79,6 +83,17 @@ export interface AnlasStatus {
   refreshed_at: string | null;
 }
 
+export interface CharacterOutfit {
+  id: string;
+  preset_id: string;
+  name: string;
+  prompt: string;
+  negative_prompt: string;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface CharacterPreset {
   id: string;
   name: string;
@@ -90,6 +105,7 @@ export interface CharacterPreset {
   sort_order: number;
   created_at: string;
   updated_at: string;
+  outfits: CharacterOutfit[];
 }
 
 export interface CharacterSetMember {
@@ -179,7 +195,12 @@ export interface ImageRecord {
   quality_negative_prompt: string;
   description_negative_prompt: string;
   negative_prompt: string;
-  settings: GenerationParameters & { nsfw_enabled?: boolean; nsfw_prompt?: string };
+  settings: GenerationParameters & {
+    nsfw_enabled?: boolean;
+    nsfw_prompt?: string;
+    /** Quality preset picked when the image was generated; modified means the prompt was edited after picking. */
+    quality_preset?: { id: string; name: string; modified: boolean };
+  };
   character_snapshot: Array<Record<string, unknown>>;
   seed: number | null;
   created_at: string;
@@ -247,6 +268,8 @@ export interface GenerationRequest {
   nsfw_enabled: boolean;
   nsfw_prompt?: string;
   character_preset_ids: string[];
+  character_outfit_ids?: Record<string, string>;
+  quality_preset_id?: string | null;
   source_asset_id: string | null;
   mask_asset_id: string | null;
   vibe_references?: VibeReference[];
@@ -291,6 +314,8 @@ export interface GenerationDraft {
   nsfw_enabled: boolean;
   nsfw_prompt: string;
   character_preset_ids: string[];
+  /** Outfit picked per character: preset id -> outfit id. */
+  character_outfit_ids: Record<string, string>;
   model: string;
   parameters: GenerationParameters;
 }
@@ -299,6 +324,9 @@ export interface GenerationDraftSyncEnvelope {
   revision: number;
   source_client_id: string | null;
   draft: GenerationDraft;
+  conflicts?: string[];
+  unavailable?: string[];
+  merged?: GenerationDraft;
 }
 
 export interface ImageReuseOptions {

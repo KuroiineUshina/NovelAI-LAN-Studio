@@ -11,7 +11,8 @@
 .settings-view .settings-switch { display: flex; flex-direction: row-reverse; justify-content: space-between; gap: var(--x3); width: 100%; min-height: 32px; }
 .settings-view .settings-switch .switch-label { flex: 1 1 auto; min-width: 0; }
 .settings-view .settings-switch .switch-label strong { font-size: var(--t4); font-weight: var(--w-medium); }
-.settings-view .settings-switch .switch-label small { line-height: var(--lh3); overflow-wrap: anywhere; }
+.settings-view .settings-switch .switch-label small { line-height: var(--lh3); overflow-wrap: anywhere; word-break: keep-all; }
+.settings-view .list-item-detail:not(.mono), .settings-view .caption { word-break: keep-all; }
 
 .settings-view .settings-summary { display: flex; align-items: center; gap: var(--x2); color: var(--fg-neutral-muted); font-size: var(--t3); line-height: var(--lh4); padding: var(--x1) 0; }
 .settings-view .settings-success { color: var(--fg-positive); font-size: var(--t3); }
@@ -48,7 +49,7 @@
 .settings-view .settings-webhook-dialog { width: min(440px, 100%); }
 
 @media (max-width: 767px) {
-  .settings-view .list-item { flex-wrap: wrap; }
+  .settings-view .list-item:has(.settings-select) { flex-wrap: wrap; }
   .settings-view .list-item-actions { margin-left: auto; }
   .settings-view .settings-select { min-width: 0; max-width: none; width: 100%; }
   .settings-view .list-item-actions:has(.settings-select) { flex: 1 1 100%; }

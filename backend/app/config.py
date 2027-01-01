@@ -30,11 +30,30 @@ class ModelSpec:
 
     @property
     def supports_vibe_transfer(self) -> bool:
-        # NovelAI has not shipped Vibe Transfer or Precise Reference for V5 yet.
+        # NovelAI has not shipped Vibe Transfer for V5 yet.
         return self.family in {"v4", "v4.5"}
 
     @property
     def supports_character_reference(self) -> bool:
+        # Precise Reference reached V5 Full and Curated on 2026-11-24.
+        return self.family in {"v4.5", "v5"}
+
+    @property
+    def reference_strength_max(self) -> float:
+        # V5 dropped the Fidelity slider and lets Strength run up to 5.0.
+        return 5.0 if self.family == "v5" else 1.0
+
+    @property
+    def reference_uses_fidelity(self) -> bool:
+        return self.family == "v4.5"
+
+    @property
+    def supports_outfit_reference(self) -> bool:
+        return self.family == "v5"
+
+    @property
+    def supports_reference_inpaint(self) -> bool:
+        # NovelAI: "Inpainting with Precise References is not yet supported" on V5.
         return self.family == "v4.5"
 
     @property

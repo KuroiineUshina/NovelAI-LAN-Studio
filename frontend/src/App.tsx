@@ -1,3 +1,5 @@
+import { readPending, savePending, clearPending } from "./pendingDraft";
+import { DraftConflict } from "./components/DraftConflict";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "./api";
 import { GalleryView } from "./components/GalleryView";
@@ -63,6 +65,7 @@ export default function App() {
     nsfw_enabled: false,
     nsfw_prompt: "",
     character_preset_ids: [],
+    character_outfit_ids: {},
     model: "nai-diffusion-5-full",
     parameters: DEFAULT_GENERATION_PARAMETERS,
   });
@@ -77,8 +80,12 @@ export default function App() {
   const generationDraftRef = useRef(generationDraft);
   const presetsRef = useRef(presets);
   presetsRef.current = presets;
+  const serverRef = useRef("");
   const draftRevisionRef = useRef(0);
   const draftDirtyRef = useRef(false);
+  const draftBaseRef = useRef<GenerationDraft | null>(null);
+  const conflictRef = useRef<GenerationDraftSyncEnvelope | null>(null);
+  const [draftConflict, setDraftConflict] = useState<GenerationDraftSyncEnvelope | null>(null);
   const draftSaveInFlightRef = useRef(false);
   const draftSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const tabRef = useRef<Tab>(tab);
@@ -150,6 +157,7 @@ export default function App() {
 
   const changeGenerationDraft = useCallback((draft: GenerationDraft) => {
     draftDirtyRef.current = true;
+    savePending(serverRef.current,draftBaseRef.current,draft);
     generationDraftRef.current = draft;
     setDraftSyncState("saving");
     setGenerationDraft(draft);
@@ -160,17 +168,34 @@ export default function App() {
     draftSaveQueueRef.current = draftSaveQueueRef.current
       .catch(() => undefined)
       .then(async () => {
+        if (conflictRef.current || !draftDirtyRef.current ||
+            JSON.stringify(generationDraftRef.current) !== serialized) return;
         draftSaveInFlightRef.current = true;
         setDraftSyncState("saving");
         try {
           const result = await api<GenerationDraftSyncEnvelope>("/api/generation-draft/sync", {
             method: "PUT",
-            body: JSON.stringify({ client_id: draftClientId, draft }),
+            body: JSON.stringify({ server:serverRef.current, client_id: draftClientId, draft, base: draftBaseRef.current }),
           });
+          if (result.conflicts?.length) {
+            if (JSON.stringify(generationDraftRef.current) === serialized) {
+              conflictRef.current = result;
+              setDraftConflict(result);
+            }
+            return;
+          }
           draftRevisionRef.current = Math.max(draftRevisionRef.current, result.revision);
+          // Local typing during a write is a new change relative to the submitted snapshot.
+          draftBaseRef.current = draft;
           if (JSON.stringify(generationDraftRef.current) === serialized) {
+            draftBaseRef.current = result.draft;
+            generationDraftRef.current = result.draft;
+            if (JSON.stringify(result.draft) !== serialized) setGenerationDraft(result.draft);
             draftDirtyRef.current = false;
+            clearPending(serverRef.current);
             setDraftSyncState("synced");
+          } else {
+            savePending(serverRef.current,draft,generationDraftRef.current);
           }
         } catch {
           setDraftSyncState("offline");
@@ -195,9 +220,12 @@ export default function App() {
     setCharacterSets(setResult.items);
     const validIds = new Set(result.items.map((preset) => preset.id));
     setGenerationDraft((current) => {
+      if(conflictRef.current)return current;
       const characterPresetIds = removeDeletedPresetSelections(current.character_preset_ids, previouslyKnown, [...validIds]);
       if (characterPresetIds.length === current.character_preset_ids.length) return current;
-      const next = { ...current, character_preset_ids: characterPresetIds };
+      const remainingOutfits = Object.fromEntries(Object.entries(current.character_outfit_ids ?? {})
+        .filter(([person]) => characterPresetIds.includes(person)));
+      const next = { ...current, character_preset_ids: characterPresetIds, character_outfit_ids: remainingOutfits };
       generationDraftRef.current = next;
       draftDirtyRef.current = true;
       setDraftSyncState("saving");
@@ -210,7 +238,7 @@ export default function App() {
     setQualityPresets(result.items);
     const validIds = new Set(result.items.map((preset) => preset.id));
     setGenerationDraft((current) => {
-      if (!current.quality_preset_id || validIds.has(current.quality_preset_id)) return current;
+      if (conflictRef.current || !current.quality_preset_id || validIds.has(current.quality_preset_id)) return current;
       const next = { ...current, quality_preset_id: null };
       generationDraftRef.current = next;
       draftDirtyRef.current = true;
@@ -227,11 +255,14 @@ export default function App() {
         if (!active) return;
         setStatus(statusResult);
         if (statusResult.device_approval_required && !statusResult.device_authorized) return;
+        const {server} = await api<{server:string}>("/api/native/identity");
+        if (!active) return;
+        serverRef.current=server;
         const [presetResult, qualityPresetResult, characterSetResult, syncResult] = await Promise.all([
           api<{ items: CharacterPreset[] }>("/api/presets"),
           api<{ items: QualityPromptPreset[] }>("/api/quality-presets"),
           api<{ items: CharacterSet[] }>("/api/character-sets"),
-          api<GenerationDraftSyncEnvelope>("/api/generation-draft/sync"),
+          api<GenerationDraftSyncEnvelope>("/api/generation-draft/sync?server_id_hint="+encodeURIComponent(serverRef.current)),
         ]);
         if (!active) return;
         setPresets(presetResult.items);
@@ -239,21 +270,19 @@ export default function App() {
         setCharacterSets(characterSetResult.items);
         const validIds = new Set(presetResult.items.map((preset) => preset.id));
         const validQualityPresetIds = new Set(qualityPresetResult.items.map((preset) => preset.id));
-        const characterPresetIds = syncResult.draft.character_preset_ids;
-        if (characterPresetIds.some((id) => !validIds.has(id))) void reloadPresets();
-        const qualityPresetId = syncResult.draft.quality_preset_id;
-        const sanitizedDraft = {
-          ...syncResult.draft,
-          character_preset_ids: characterPresetIds,
-          quality_preset_id: qualityPresetId,
-        };
+        const pending = readPending(server);
+        const sanitizedDraft = pending?.draft ?? syncResult.draft;
+        const characterPresetIds = sanitizedDraft.character_preset_ids;
+        if (!pending && characterPresetIds.some((id) => !validIds.has(id))) void reloadPresets();
+        const qualityPresetId = sanitizedDraft.quality_preset_id;
         draftRevisionRef.current = syncResult.revision;
+        draftBaseRef.current = pending?.base ?? syncResult.draft;
         generationDraftRef.current = sanitizedDraft;
-        draftDirtyRef.current = characterPresetIds.length !== syncResult.draft.character_preset_ids.length;
+        draftDirtyRef.current = pending !== null;
         setDraftSyncState(draftDirtyRef.current ? "saving" : "synced");
         setGenerationDraft(sanitizedDraft);
         setDraftReady(true);
-        if (qualityPresetId && !validQualityPresetIds.has(qualityPresetId)) {
+        if (!pending && qualityPresetId && !validQualityPresetIds.has(qualityPresetId)) {
           void reloadQualityPresets();
         }
       } catch (error) {
@@ -282,6 +311,7 @@ export default function App() {
 
   useEffect(() => {
     if (!draftReady || !draftDirtyRef.current) return;
+    savePending(serverRef.current,draftBaseRef.current,generationDraft);
     const timer = window.setTimeout(() => {
       enqueueDraftSave(generationDraft);
     }, 300);
@@ -298,7 +328,7 @@ export default function App() {
       }
       if (draftSaveInFlightRef.current) return;
       try {
-        const remote = await api<GenerationDraftSyncEnvelope>("/api/generation-draft/sync");
+        const remote = await api<GenerationDraftSyncEnvelope>("/api/generation-draft/sync?server_id_hint="+encodeURIComponent(serverRef.current));
         if (!active || !canAcceptRemoteDraft(remote.revision, draftRevisionRef.current, draftDirtyRef.current, draftSaveInFlightRef.current)) return;
         const validIds = new Set(presets.map((preset) => preset.id));
         const validQualityPresetIds = new Set(qualityPresets.map((preset) => preset.id));
@@ -314,6 +344,7 @@ export default function App() {
           character_preset_ids: characterPresetIds,
           quality_preset_id: qualityPresetId,
         };
+        draftBaseRef.current = remote.draft;
         draftRevisionRef.current = remote.revision;
         draftDirtyRef.current = characterPresetIds.length !== remote.draft.character_preset_ids.length;
         generationDraftRef.current = next;
@@ -334,13 +365,14 @@ export default function App() {
   useEffect(() => {
     if (!draftReady) return;
     const flush = () => {
-      if (!draftDirtyRef.current) return;
+      if (!draftDirtyRef.current || conflictRef.current) return;
+      savePending(serverRef.current,draftBaseRef.current,generationDraftRef.current);
       void fetch("/api/generation-draft/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ client_id: draftClientId, draft: generationDraftRef.current }),
+        body: JSON.stringify({ server:serverRef.current, client_id: draftClientId, draft: generationDraftRef.current, base: draftBaseRef.current }),
         keepalive: true,
-      });
+      }).catch(() => undefined);
     };
     window.addEventListener("pagehide", flush);
     return () => window.removeEventListener("pagehide", flush);
@@ -354,6 +386,50 @@ export default function App() {
 
   const notify = useCallback((message: string) => setToast(message), []);
   const markChanged = useCallback(() => setRefreshSignal((value) => value + 1), []);
+
+  useEffect(() => {
+    if (!draftReady) return;
+    let active = true;
+    let inFlight = false;
+    let last: string | null = null;
+    const server = serverRef.current;
+    const check = async () => {
+      if (!active || inFlight || document.visibilityState === "hidden") return;
+      inFlight = true;
+      try {
+        const state = await api<{ epoch: string; proof: string; cursor: number }>("/api/native/check?server_id="+encodeURIComponent(server));
+        const token = [state.epoch, state.cursor, state.proof].join("/");
+        if (!active || last === token) return;
+        if (last !== null) {
+          await Promise.all([reloadPresets(), reloadQualityPresets()]);
+          if (active) {
+            markChanged();
+            window.dispatchEvent(new Event("studio-library-updated"));
+          }
+        }
+        last = token;
+      } catch { /* Existing draft and list remain usable during a disconnect. */ }
+      finally { inFlight = false; }
+    };
+    void check();
+    const timer = window.setInterval(check, 2500);
+    document.addEventListener("visibilitychange",check);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange",check);
+    };
+  }, [draftReady, reloadPresets, reloadQualityPresets, markChanged]);
+
+  const resolveDraft = (next: GenerationDraft) => {
+    const conflict = conflictRef.current;
+    if (!conflict) return;
+    draftBaseRef.current = conflict.draft;
+    draftRevisionRef.current = conflict.revision;
+    conflictRef.current = null;
+    setDraftConflict(null);
+    changeGenerationDraft(next);
+  };
 
   const editImage = (image: ImageRecord) => {
     setEditSource(image);
@@ -401,9 +477,21 @@ export default function App() {
       .filter((preset) => imageTagIds.has(preset.tag_id))
       .map((preset) => preset.id);
     const importedPresetIds = Array.from(new Set([...snapshotPresetIds, ...tagMatchedPresetIds]));
+    // Restore each character's outfit when it still exists on that character.
+    const importedOutfitIds: Record<string, string> = {};
+    for (const item of image.character_snapshot) {
+      const presetId = item.preset_id;
+      const outfit = item.outfit as { id?: unknown } | undefined;
+      if (typeof presetId !== "string" || typeof outfit?.id !== "string") continue;
+      const preset = presets.find((candidate) => candidate.id === presetId);
+      if (preset?.outfits?.some((candidate) => candidate.id === outfit.id)) importedOutfitIds[presetId] = outfit.id;
+    }
     const baseModel = image.model.replace(/-inpainting$/, "");
     const importedModel = status?.models.some((item) => item.id === baseModel) ? baseModel : current.model;
+    const recordedPresetId = image.settings.quality_preset?.id;
     const matchingQualityPreset = qualityPresets.find(
+      (preset) => preset.id === recordedPresetId && !image.settings.quality_preset?.modified,
+    ) ?? qualityPresets.find(
       (preset) => preset.prompt.trim() === imageQualityPrompt.trim(),
     );
 
@@ -427,6 +515,7 @@ export default function App() {
         ? image.settings.nsfw_prompt
         : current.nsfw_prompt ?? "",
       character_preset_ids: options.character_presets ? importedPresetIds : current.character_preset_ids,
+      character_outfit_ids: options.character_presets ? importedOutfitIds : current.character_outfit_ids ?? {},
       model: options.model ? importedModel : current.model,
       parameters,
     });
@@ -452,7 +541,7 @@ export default function App() {
     );
   }
 
-  if (!status) {
+  if (!status || (!draftReady && !(status.device_approval_required && !status.device_authorized))) {
     return <main className="boot-screen" aria-busy="true"><img src="/app-icon.png" alt="" /><div className="spinner" aria-hidden="true" /><p role="status">여는 중…</p></main>;
   }
 
@@ -477,6 +566,7 @@ export default function App() {
         </main>
       </div>
 
+      {draftConflict && <DraftConflict result={draftConflict} local={generationDraft} presets={presets} styles={qualityPresets} resolve={resolveDraft} />}
       {toast ? <div className="toast" role="status">{toast}</div> : null}
     </div>
   );

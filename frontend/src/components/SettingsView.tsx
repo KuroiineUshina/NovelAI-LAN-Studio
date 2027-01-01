@@ -1,3 +1,4 @@
+import { NativeTrash } from "./NativeTrash";
 import { useEffect, useState } from "react";
 import { Check, Copy, FolderOpen, MonitorCog, Pencil, Plus, RefreshCw, Smartphone, Trash2, TriangleAlert, X } from "lucide-react";
 import { api, errorMessage } from "../api";
@@ -63,7 +64,7 @@ function FontSettingRow({ fontId, onChange }: { fontId: AppFontId; onChange: (fo
     <div className="list-item">
       <div className="list-item-content">
         <span className="list-item-title">글꼴</span>
-        <span className="list-item-detail">내장 고딕 4종과 명조 4종 · SIL Open Font License 1.1</span>
+        <span className="list-item-detail">내장 고딕 4종과 명조 4종, SIL Open Font License 1.1</span>
       </div>
       <div className="list-item-actions">
         <select className="settings-select" aria-label="앱 글꼴" value={fontId} onChange={(event) => onChange(event.target.value as AppFontId)}>
@@ -208,7 +209,7 @@ export function SettingsView({ status, reloadStatus, notify, fontId, onFontChang
     setError("");
     try {
       const result = await api<{ active: boolean; tier: number }>("/api/admin/settings/token/test", { method: "POST" });
-      setConnection(`연결됨 · 구독 ${result.active ? "활성" : "비활성"} · 티어 ${result.tier ?? "확인 안 됨"}`);
+      setConnection(`연결됨, 구독 ${result.active ? "활성" : "비활성"}, 티어 ${result.tier ?? "확인 안 됨"}`);
     } catch (testError) {
       setConnection("");
       setError(errorMessage(testError));
@@ -268,7 +269,7 @@ export function SettingsView({ status, reloadStatus, notify, fontId, onFontChang
       notify("이미 사용 중인 폴더예요");
       return;
     }
-    if (!window.confirm(`이미지 저장 폴더를 바꿀까요?\n\n${normalized}\n\n기존 파일을 모두 복사·확인한 뒤 이전 폴더를 정리해요.`)) return;
+    if (!window.confirm(`이미지 저장 폴더를 바꿀까요?\n\n${normalized}\n\n기존 파일을 모두 복사하고 확인한 뒤 이전 폴더를 정리해요.`)) return;
     setStorageBusy(true);
     setStorageError("");
     try {
@@ -553,8 +554,8 @@ export function SettingsView({ status, reloadStatus, notify, fontId, onFontChang
               <span className="settings-row-icon pending" aria-hidden="true"><Smartphone /></span>
               <div className="list-item-content">
                 <span className="list-item-title">{device.display_name}</span>
-                <span className="list-item-detail">{device.last_address || "주소 확인 안 됨"} · {formatDateTime(device.requested_at)}</span>
-                <span className="list-item-detail">{device.status === "expired" ? "만료됨 · 모바일에서 다시 요청해 주세요" : device.user_agent}</span>
+                <span className="list-item-detail">{device.last_address || "주소 확인 안 됨"}, {formatDateTime(device.requested_at)}</span>
+                <span className="list-item-detail">{device.status === "expired" ? "만료됨, 모바일에서 다시 요청해 주세요" : device.user_agent}</span>
               </div>
               <div className="list-item-actions">
                 <button type="button" className="icon-button weak settings-approve" disabled={device.status === "expired" || deviceBusyId === device.device_id} onClick={() => void decideDevice(device, "approve")} aria-label={`${device.display_name} 승인`}><Check aria-hidden="true" /></button>
@@ -567,10 +568,10 @@ export function SettingsView({ status, reloadStatus, notify, fontId, onFontChang
               <span className="settings-row-icon" aria-hidden="true"><Smartphone /></span>
               <div className="list-item-content">
                 <span className="list-item-title">{device.display_name}</span>
-                <span className="list-item-detail">{device.last_address || "주소 확인 안 됨"} · 최근 접속 {device.last_seen_at ? formatDateTime(device.last_seen_at) : "없음"}</span>
+                <span className="list-item-detail">{device.last_address || "주소 확인 안 됨"}, 최근 접속 {device.last_seen_at ? formatDateTime(device.last_seen_at) : "없음"}</span>
               </div>
               <div className="list-item-actions">
-                <button type="button" className="button ghost small" disabled={deviceBusyId === device.device_id} onClick={() => void revokeDevice(device)}>승인 해제</button>
+                <button type="button" className="button secondary small" disabled={deviceBusyId === device.device_id} onClick={() => void revokeDevice(device)}>승인 해제</button>
               </div>
             </div>
           ))}
@@ -599,7 +600,7 @@ export function SettingsView({ status, reloadStatus, notify, fontId, onFontChang
                 aria-label="새 이미지 저장 폴더"
                 spellCheck={false}
               />
-              <p className="caption">임시 이미지·즐겨찾기·썸네일·편집 파일도 함께 옮겨져요</p>
+              <p className="caption">임시 이미지, 즐겨찾기, 썸네일, 편집 파일도 함께 옮겨져요</p>
               <div className="row wrap settings-button-row">
                 <button
                   type="button"
@@ -640,19 +641,21 @@ export function SettingsView({ status, reloadStatus, notify, fontId, onFontChang
         {storageError ? <p className="error-message" role="alert">{storageError}</p> : null}
       </section>
 
+      <NativeTrash notify={notify} />
+
       <section className="panel">
         <div className="panel-header"><h2>네트워크</h2></div>
         <div className="list">
           <div className="list-item">
             <div className="list-item-content">
               <span className="list-item-title">LAN</span>
-              <span className="list-item-detail mono">{settings?.lan_urls.join(", ") || "개인 네트워크 주소 없음"}</span>
+              <span className={settings?.lan_urls.length ? "list-item-detail mono" : "list-item-detail"}>{settings?.lan_urls.join(", ") || "개인 네트워크 주소 없음"}</span>
             </div>
           </div>
           <div className="list-item">
             <div className="list-item-content">
               <span className="list-item-title">Tailscale</span>
-              <span className="list-item-detail mono">{settings?.tailscale_urls.join(", ") || "연결 안 됨 · 연결 후 앱을 다시 시작해 주세요"}</span>
+              <span className={settings?.tailscale_urls.length ? "list-item-detail mono" : "list-item-detail"}>{settings?.tailscale_urls.join(", ") || "연결 안 됨, 연결 후 앱을 다시 시작해 주세요"}</span>
             </div>
           </div>
           <div className="list-item">
